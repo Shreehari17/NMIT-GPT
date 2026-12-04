@@ -9,3 +9,8 @@ requests
 httpx
 bcrypt
 PyJWT
+google-genai
+PyMuPDF
+Pillow
+numpy
+opencv-python-headless
