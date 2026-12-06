@@ -126,6 +126,18 @@ async def extract_via_aws_worker(
         ) from exc
 
     if response.status_code == 422:
+        try:
+            worker_error = response.json()
+            detail = worker_error.get("detail", worker_error) if isinstance(worker_error, dict) else worker_error
+            logger.warning(
+                "AWS timetable worker rejected extraction (422): %s",
+                str(detail)[:1000],
+            )
+        except ValueError:
+            logger.warning(
+                "AWS timetable worker rejected extraction (422), non-JSON response"
+            )
+
         raise HTTPException(
             status_code=422,
             detail="Timetable document could not be extracted reliably.",
