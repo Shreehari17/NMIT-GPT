@@ -270,7 +270,7 @@
   let activeModule = 'calendar';
   // per-module state: file, rows, warnings, loading flags
   const state = {};
-  Object.keys(MODULES).forEach(k => state[k] = { file: null, rows: [], warnings: [], emptySlots: [], emptySlotsReviewed: false, extracting: false, saving: false });
+  Object.keys(MODULES).forEach(k => state[k] = { file: null, rows: [], warnings: [], emptySlots: [], emptySlotsReviewed: false, warningsReviewed: false, correctionProposals: [], extracting: false, saving: false });
 
   function uid() { return 'r_' + Math.random().toString(36).slice(2, 10); }
 
@@ -432,6 +432,45 @@
         </div>
       ` : ''}
 
+      ${activeModule === 'timetable' && s.warnings.length ? `
+        <div class="banner banner-warn">
+          <label>
+            <input type="checkbox"
+              ${s.warningsReviewed ? 'checked' : ''}
+              onchange="confirmWarnings(this.checked)">
+            I have checked the extraction warnings against
+            the original PDF and verified or corrected
+            the affected entries.
+          </label>
+        </div>
+      ` : ''}
+
+      ${activeModule === 'timetable' && s.correctionProposals.length ? `
+        <div class="banner banner-warn">
+          <strong>Suggested OCR corrections</strong>
+          <p>Compare each suggestion with the original PDF before applying.</p>
+          <ul>
+            ${s.correctionProposals.map((p, i) => `
+              <li style="margin:10px 0">
+                <strong>${escapeHtml(p.day_of_week)} —
+                  ${escapeHtml(p.time_slot)}</strong>
+                <div>
+                  Extracted: ${escapeHtml(p.current_activity)}
+                </div>
+                <div>
+                  Suggested: ${escapeHtml(p.suggested_activity)}
+                </div>
+                <button type="button" class="btn btn-secondary"
+                  style="margin-top:6px"
+                  onclick="applyTimetableProposal(${i})">
+                  Apply suggestion
+                </button>
+              </li>
+            `).join('')}
+          </ul>
+        </div>
+      ` : ''}
+
       <div class="review-section">
         <div class="review-head">
           <h3>Review & edit</h3>
@@ -443,8 +482,8 @@
       <div class="action-row">
         <button class="btn btn-success" id="saveBtn" onclick="saveData()" ${!s.rows.length || s.saving ||
           (activeModule === 'timetable' &&
-           s.emptySlots.length > 0 &&
-           !s.emptySlotsReviewed)
+           ((s.emptySlots.length > 0 && !s.emptySlotsReviewed) ||
+            (s.warnings.length > 0 && !s.warningsReviewed)))
           ? 'disabled' : ''}>
           ${s.saving ? '<span class="spinner"></span> Saving…' : `Confirm & save ${s.rows.length ? `(${s.rows.length})` : ''} to database`}
         </button>
@@ -512,9 +551,53 @@
   function resetUploadReview(s) {
     s.rows = [];
     s.warnings = [];
+    s.correctionProposals = [];
     s.emptySlots = [];
     s.emptySlotsReviewed = false;
+    s.warningsReviewed = false;
     delete s._saveContext;
+  }
+
+  function applyTimetableProposal(index) {
+    if (activeModule !== 'timetable') return;
+
+    const s = state.timetable;
+    if (s.extracting || s.saving) return;
+
+    const proposal = s.correctionProposals[index];
+    if (!proposal ||
+        proposal.requires_review !== true ||
+        proposal.accepted !== false) {
+      showToast('Invalid correction proposal.', 'error');
+      return;
+    }
+
+    const matches = s.rows.filter(row =>
+      row.day_of_week === proposal.day_of_week &&
+      row.time_slot === proposal.time_slot &&
+      row.activity === proposal.current_activity &&
+      !row.subject_code
+    );
+
+    if (matches.length !== 1) {
+      showToast('The row has changed. Review it manually.', 'error');
+      return;
+    }
+
+    // This is an explicit admin action, never an automatic edit.
+    matches[0].activity = proposal.suggested_activity;
+
+    s.correctionProposals.splice(index, 1);
+    s.warningsReviewed = false;
+    delete s._saveContext;
+
+    renderPage();
+    showToast('Suggestion applied. Review the updated row.', 'success');
+  }
+
+  function confirmWarnings(checked) {
+    state.timetable.warningsReviewed = checked;
+    renderPage();
   }
 
   function onFileSelected(files) {
@@ -541,16 +624,25 @@
   function addRow() {
     const m = MODULES[activeModule];
     state[activeModule].rows.push(m.emptyRow());
+    if (activeModule === 'timetable') {
+      state.timetable.warningsReviewed = false;
+    }
     renderPage();
   }
 
   function deleteRow(i) {
     state[activeModule].rows.splice(i, 1);
+    if (activeModule === 'timetable') {
+      state.timetable.warningsReviewed = false;
+    }
     renderPage();
   }
 
   function updateCell(i, key, value) {
     state[activeModule].rows[i][key] = value;
+    if (activeModule === 'timetable') {
+      state.timetable.warningsReviewed = false;
+    }
     // live-clear the "bad" flag styling without a full re-render/jank while typing
     const m = MODULES[activeModule];
     if (!m.isRowBad(state[activeModule].rows[i], key)) {
@@ -574,6 +666,7 @@
     }
 
     s.emptySlotsReviewed = false;
+    s.warningsReviewed = false;
     delete s._saveContext;
     s.extracting = true;
     renderPage();
@@ -593,10 +686,14 @@
       s.rows = data.rows || data.events || [];
       s.warnings = Array.isArray(data.warnings)
         ? data.warnings : [];
+      s.correctionProposals = activeModule === 'timetable'
+        && Array.isArray(data.correction_proposals)
+        ? data.correction_proposals : [];
       s.emptySlots = activeModule === 'timetable'
         && Array.isArray(data.empty_slots)
         ? data.empty_slots : [];
       s.emptySlotsReviewed = false;
+      s.warningsReviewed = false;
       showToast(`Extracted ${s.rows.length} row(s). Review before saving.`, 'success');
     } catch (e) {
       showToast(`Could not extract: ${e.message}`, 'error');
@@ -614,6 +711,12 @@
     if (activeModule === 'timetable' &&
         s.emptySlots.length > 0 && !s.emptySlotsReviewed) {
       showToast('Review and confirm blank timetable periods before saving.', 'error');
+      return;
+    }
+
+    if (activeModule === 'timetable' &&
+        s.warnings.length > 0 && !s.warningsReviewed) {
+      showToast('Review and confirm extraction warnings before saving.', 'error');
       return;
     }
 
@@ -683,7 +786,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` },
         body: JSON.stringify(activeModule === 'timetable'
-          ? { rows: s.rows, confirm_replace: true, ...s._saveContext }
+          ? { rows: s.rows, confirm_replace: true, confirm_content_review: true, ...s._saveContext }
           : { events: s.rows }),
       });
       const data = await res.json();

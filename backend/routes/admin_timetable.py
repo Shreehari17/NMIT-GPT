@@ -1332,6 +1332,82 @@ async def extract_timetable(
                 detail="Invalid worker subject metadata.",
             )
 
+        # Validate optional correction proposals from the worker.
+        # These are suggestions only, never automatic row edits.
+        correction_proposals = extracted.get(
+            "correction_proposals", []
+        )
+
+        if (
+            not isinstance(correction_proposals, list)
+            or len(correction_proposals) > 100
+        ):
+            raise HTTPException(
+                status_code=502,
+                detail="Invalid worker correction proposals.",
+            )
+
+        seen_proposals = set()
+
+        for proposal in correction_proposals:
+            if not isinstance(proposal, dict):
+                raise HTTPException(
+                    status_code=502,
+                    detail="Malformed correction proposal.",
+                )
+
+            day = proposal.get("day_of_week")
+            slot = proposal.get("time_slot")
+            original = proposal.get("current_activity")
+            suggested = proposal.get("suggested_activity")
+
+            if not all(
+                isinstance(value, str)
+                and 0 < len(value.strip()) <= 250
+                for value in (day, slot, original, suggested)
+            ):
+                raise HTTPException(
+                    status_code=502,
+                    detail="Invalid correction proposal text.",
+                )
+
+            if (
+                proposal.get("requires_review") is not True
+                or proposal.get("accepted") is not False
+                or original == suggested
+            ):
+                raise HTTPException(
+                    status_code=502,
+                    detail="Invalid correction review state.",
+                )
+
+            key = (day, slot)
+
+            if key in seen_proposals:
+                raise HTTPException(
+                    status_code=502,
+                    detail="Duplicate correction proposal.",
+                )
+
+            seen_proposals.add(key)
+
+            matches = [
+                row for row in rows
+                if row.get("day_of_week") == day
+                and row.get("time_slot") == slot
+                and row.get("activity") == original
+                and not row.get("subject_code")
+            ]
+
+            if len(matches) != 1:
+                raise HTTPException(
+                    status_code=502,
+                    detail="Correction proposal does not match extraction.",
+                )
+
+        # Preserve the worker's suggestions for admin review.
+        # Do not change extracted timetable rows.
+
         # Combine timetable and legend warnings.
         warnings = warnings + [
             f"Subject legend: {warning}"
@@ -1345,6 +1421,7 @@ async def extract_timetable(
             "filename": filename,
             "empty_slots": empty_slots,
             "subjects": subjects,
+            "correction_proposals": correction_proposals,
             "extraction_method": "geometry_enriched",
             "preview_only": True,
         }
@@ -1401,6 +1478,7 @@ async def validate_timetable_save(
 
 class TimetableReplaceRequest(TimetableSaveRequest):
     confirm_replace: bool = False
+    confirm_content_review: bool = False
     confirm_subgroup: bool = False
     department: str
     expected_revision: str
@@ -1442,6 +1520,11 @@ async def save_timetable(
         department = validate_department(request.department)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not request.confirm_content_review:
+        raise HTTPException(
+            status_code=409,
+            detail="Explicit timetable content review confirmation required."
+        )
     if not request.confirm_replace:
         raise HTTPException(status_code=409, detail="Explicit replacement confirmation required.")
     if is_subgroup(section) and not request.confirm_subgroup:
