@@ -3,6 +3,7 @@ import json
 import re
 import base64
 import logging
+import httpx
 from typing import Any
 
 from fastapi import APIRouter, UploadFile, File, HTTPException, Depends
@@ -41,6 +42,111 @@ def get_gemini_client():
     if not api_key:
         raise HTTPException(status_code=503, detail="Timetable extraction is not configured on this server.")
     return genai.Client(api_key=api_key)
+
+
+async def extract_via_aws_worker(
+    file_bytes: bytes,
+    filename: str,
+    mime_type: str,
+) -> dict:
+    """Call the authenticated AWS geometry extraction worker."""
+
+    worker_url = os.getenv(
+        "TIMETABLE_WORKER_URL", ""
+    ).strip().rstrip("/")
+
+    worker_token = os.getenv(
+        "EXTRACTION_WORKER_TOKEN", ""
+    ).strip()
+
+    if not worker_url.startswith("https://"):
+        raise HTTPException(
+            status_code=503,
+            detail="Secure timetable worker URL is not configured.",
+        )
+
+    if len(worker_token) < 32:
+        raise HTTPException(
+            status_code=503,
+            detail="Timetable worker authentication is not configured.",
+        )
+
+    endpoint = f"{worker_url}/extract"
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(240.0, connect=10.0),
+            follow_redirects=False,
+        ) as client:
+            response = await client.post(
+                endpoint,
+                params={"mode": "geometry"},
+                headers={
+                    "Authorization": f"Bearer {worker_token}",
+                },
+                files={
+                    "file": (
+                        filename,
+                        file_bytes,
+                        mime_type,
+                    )
+                },
+            )
+
+    except httpx.TimeoutException as exc:
+        logger.warning("AWS timetable worker timed out")
+        raise HTTPException(
+            status_code=504,
+            detail="Timetable extraction timed out.",
+        ) from exc
+
+    except httpx.RequestError as exc:
+        logger.warning(
+            "AWS timetable worker connection failed: %s",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Timetable extraction worker is unavailable.",
+        ) from exc
+
+    if response.status_code == 422:
+        raise HTTPException(
+            status_code=422,
+            detail="Timetable document could not be extracted reliably.",
+        )
+
+    if response.status_code != 200:
+        logger.warning(
+            "AWS timetable worker returned HTTP %s",
+            response.status_code,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Timetable extraction worker failed.",
+        )
+
+    try:
+        result = response.json()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Timetable worker returned invalid JSON.",
+        ) from exc
+
+    if (
+        not isinstance(result, dict)
+        or result.get("extraction_method") != "geometry_enriched"
+        or result.get("preview_only") is not True
+        or not isinstance(result.get("rows"), list)
+    ):
+        raise HTTPException(
+            status_code=502,
+            detail="Unexpected timetable worker response.",
+        )
+
+    return result
+
 
 
 TIMETABLE_TABLE = "timetable"
@@ -916,127 +1022,316 @@ Do not include explanations outside the JSON.
 # EXTRACT ENDPOINT
 # ============================================================
 
+
 @router.post("/extract")
 async def extract_timetable(
     file: UploadFile = File(...),
-    current_user=Depends(get_current_user)
+    current_user=Depends(get_current_user),
 ):
-
     # --------------------------------------------------------
-    # Check admin access
+    # 1. Admin authentication
     # --------------------------------------------------------
 
     if getattr(current_user, "role", None) != "admin":
-
         raise HTTPException(
             status_code=403,
-            detail="Admin access required."
+            detail="Admin access required.",
         )
 
-
     # --------------------------------------------------------
-    # Check file
+    # 2. Validate uploaded filename and extension
     # --------------------------------------------------------
 
     filename = file.filename or ""
-
     extension = get_extension(filename)
 
     if extension not in ALLOWED_EXTENSIONS:
-
         raise HTTPException(
             status_code=400,
             detail=(
                 "Unsupported file type. "
                 "Upload PDF, PNG, JPG, JPEG, or WEBP."
-            )
+            ),
         )
 
-
     # --------------------------------------------------------
-    # Read file
+    # 3. Read uploaded file safely
     # --------------------------------------------------------
 
-    # Read one byte beyond the limit so oversized uploads cannot exhaust memory.
     file_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+
     if len(file_bytes) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Timetable document exceeds the upload size limit.")
+        raise HTTPException(
+            status_code=413,
+            detail="Timetable document exceeds the upload size limit.",
+        )
 
     if not file_bytes:
-
         raise HTTPException(
             status_code=400,
-            detail="Uploaded file is empty."
+            detail="Uploaded file is empty.",
         )
 
+    # Validate file signatures.
+    if (
+        extension == "pdf"
+        and not file_bytes.startswith(b"%PDF-")
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="File content is not a valid PDF header.",
+        )
 
-    # Reject obvious extension/content mismatches before sending to Gemini.
-    if extension == "pdf" and not file_bytes.startswith(b"%PDF-"):
-        raise HTTPException(status_code=400, detail="File content is not a valid PDF header.")
-    if extension == "png" and not file_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise HTTPException(status_code=400, detail="File content does not match PNG format.")
-    if extension in {"jpg", "jpeg"} and not file_bytes.startswith(b"\xff\xd8\xff"):
-        raise HTTPException(status_code=400, detail="File content does not match JPEG format.")
-    if extension == "webp" and not (file_bytes.startswith(b"RIFF") and file_bytes[8:12] == b"WEBP"):
-        raise HTTPException(status_code=400, detail="File content does not match WEBP format.")
+    if (
+        extension == "png"
+        and not file_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="File content does not match PNG format.",
+        )
+
+    if (
+        extension in {"jpg", "jpeg"}
+        and not file_bytes.startswith(b"\xff\xd8\xff")
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="File content does not match JPEG format.",
+        )
+
+    if (
+        extension == "webp"
+        and not (
+            file_bytes.startswith(b"RIFF")
+            and file_bytes[8:12] == b"WEBP"
+        )
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="File content does not match WEBP format.",
+        )
 
     mime_type = MIME_TYPES[extension]
 
+    # --------------------------------------------------------
+    # 4. Select extraction mode
+    # --------------------------------------------------------
+
+    mode = os.getenv(
+        "TIMETABLE_EXTRACTION_MODE",
+        "fullpage",
+    ).strip().lower()
+
+    # AWS and local extraction do not require Gemini
+    # to be configured on the Render server.
+    client = None
+
+    if mode in {"fullpage", "grid", "legacy"}:
+        client = get_gemini_client()
 
     # --------------------------------------------------------
-    # Gemini Vision
+    # 5. Execute extraction
     # --------------------------------------------------------
 
-    mode = os.getenv("TIMETABLE_EXTRACTION_MODE", "fullpage").strip().lower()
-    client = None if mode == "local" else get_gemini_client()
     try:
-        if mode == "local":
-            from backend.services.timetable_parser.local_pipeline import extract_local_timetable
-            extracted = await asyncio.to_thread(extract_local_timetable, file_bytes, filename)
+        if mode == "aws_geometry":
+            extracted = await extract_via_aws_worker(
+                file_bytes,
+                filename,
+                mime_type,
+            )
+
+        elif mode == "local":
+            from backend.services.timetable_parser.local_pipeline import (
+                extract_local_timetable,
+            )
+
+            extracted = await asyncio.to_thread(
+                extract_local_timetable,
+                file_bytes,
+                filename,
+            )
+
         elif mode == "fullpage":
             extracted = await asyncio.to_thread(
-                extract_fullpage_days, client, GEMINI_MODEL, file_bytes, mime_type, filename
+                extract_fullpage_days,
+                client,
+                GEMINI_MODEL,
+                file_bytes,
+                mime_type,
+                filename,
             )
+
         elif mode == "grid":
             extracted = await asyncio.to_thread(
-                extract_grid_first, client, GEMINI_MODEL, file_bytes, mime_type
+                extract_grid_first,
+                client,
+                GEMINI_MODEL,
+                file_bytes,
+                mime_type,
             )
+
         elif mode == "legacy":
-            # Preserve V2 as a fallback for testing, never automatically
-            # substitute a bad result for a failed grid extraction.
             response = await asyncio.to_thread(
                 client.models.generate_content,
                 model=GEMINI_MODEL,
-                contents=[types.Part.from_bytes(data=file_bytes, mime_type=mime_type), EXTRACTION_PROMPT],
+                contents=[
+                    types.Part.from_bytes(
+                        data=file_bytes,
+                        mime_type=mime_type,
+                    ),
+                    EXTRACTION_PROMPT,
+                ],
             )
+
             extracted = parse_json(response.text)
+
         else:
-            raise HTTPException(status_code=500, detail="Invalid timetable extraction mode.")
+            raise HTTPException(
+                status_code=500,
+                detail="Invalid timetable extraction mode.",
+            )
+
     except HTTPException:
         raise
+
     except ValueError as exc:
-        logger.warning("Timetable image/layout validation failed: %s", exc)
-        raise HTTPException(status_code=422, detail="Timetable document could not be read reliably. Check the image and try again.")
-    except Exception:
-        logger.exception("Timetable extraction provider failed")
-        raise HTTPException(status_code=503, detail="Timetable extraction is temporarily unavailable. Try again later.")
+        logger.warning(
+            "Timetable image/layout validation failed: %s",
+            exc,
+        )
+
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Timetable document could not be read reliably. "
+                "Check the image and try again."
+            ),
+        ) from exc
+
+    except Exception as exc:
+        logger.exception(
+            "Timetable extraction provider failed"
+        )
+
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Timetable extraction is temporarily unavailable. "
+                "Try again later."
+            ),
+        ) from exc
 
     # --------------------------------------------------------
-    # Validate and normalize for admin review (do not auto-save)
+    # 6. Validate extracted timetable records
     # --------------------------------------------------------
+
     try:
         if not isinstance(extracted, dict):
-            raise ValueError("Extraction must return a JSON object.")
+            raise ValueError(
+                "Extraction must return a JSON object."
+            )
+
         rows, warnings = validate_extracted_rows(
-            extracted.get("rows"), extracted.get("warnings", [])
+            extracted.get("rows"),
+            extracted.get("warnings", []),
         )
-    except ValueError:
-        logger.warning("Timetable extraction schema invalid")
-        raise HTTPException(status_code=502, detail="The extraction service returned an invalid timetable structure.")
+
+    except ValueError as exc:
+        logger.warning(
+            "Timetable extraction schema invalid: %s",
+            exc,
+        )
+
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "The extraction service returned "
+                "an invalid timetable structure."
+            ),
+        ) from exc
 
     if not rows:
-        raise HTTPException(status_code=422, detail="No valid timetable entries were extracted. Check the original document.")
-    return {"success": True, "rows": rows, "warnings": warnings, "filename": filename}
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "No valid timetable entries were extracted. "
+                "Check the original document."
+            ),
+        )
+
+    # --------------------------------------------------------
+    # 7. AWS geometry: return enriched preview metadata
+    # --------------------------------------------------------
+
+    if mode == "aws_geometry":
+        extra_warnings = extracted.get(
+            "legend_warnings",
+            [],
+        )
+
+        empty_slots = extracted.get(
+            "empty_slots",
+            [],
+        )
+
+        subjects = extracted.get(
+            "subjects",
+            [],
+        )
+
+        if (
+            not isinstance(extra_warnings, list)
+            or not all(
+                isinstance(warning, str)
+                for warning in extra_warnings
+            )
+        ):
+            raise HTTPException(
+                status_code=502,
+                detail="Invalid worker legend warnings.",
+            )
+
+        if not isinstance(empty_slots, list):
+            raise HTTPException(
+                status_code=502,
+                detail="Invalid worker empty-slot metadata.",
+            )
+
+        if not isinstance(subjects, list):
+            raise HTTPException(
+                status_code=502,
+                detail="Invalid worker subject metadata.",
+            )
+
+        # Combine timetable and legend warnings.
+        warnings = warnings + [
+            f"Subject legend: {warning}"
+            for warning in extra_warnings
+        ]
+
+        return {
+            "success": True,
+            "rows": rows,
+            "warnings": warnings,
+            "filename": filename,
+            "empty_slots": empty_slots,
+            "subjects": subjects,
+            "extraction_method": "geometry_enriched",
+            "preview_only": True,
+        }
+
+    # --------------------------------------------------------
+    # 8. Existing extraction modes: preserve old response
+    # --------------------------------------------------------
+
+    return {
+        "success": True,
+        "rows": rows,
+        "warnings": warnings,
+        "filename": filename,
+    }
 
 
 # ============================================================
