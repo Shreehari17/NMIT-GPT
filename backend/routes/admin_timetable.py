@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from google import genai
 from google.genai import types
 
-from RAG_ENGINE.src.db import get_admin_supabase_client
+from RAG_ENGINE.src.db import get_supabase_client
 from backend.auth_utils import get_current_user
 from backend.routes.timetable_validation import validate_extracted_rows
 from backend.routes.timetable_grid_extraction import extract_grid_first, parse_json
@@ -34,7 +34,22 @@ router = APIRouter(
 
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 MAX_UPLOAD_BYTES = int(os.getenv("TIMETABLE_MAX_UPLOAD_BYTES", str(12 * 1024 * 1024)))
+from functools import lru_cache
+from supabase import create_client
+import os
 
+
+@lru_cache(maxsize=1)
+def get_admin_supabase_client():
+    url = os.getenv("SUPABASE_URL")
+    key = os.getenv("SUPABASE_ADMIN_KEY")
+
+    if not url or not key:
+        raise RuntimeError(
+            "Admin Supabase credentials are not configured"
+        )
+
+    return create_client(url, key)
 
 def get_gemini_client():
     """Initialize only when extraction is requested; allow API startup without the key."""
