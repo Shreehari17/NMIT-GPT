@@ -226,7 +226,7 @@
     timetable: {
       label: 'Timetable',
       icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="9" x2="9" y2="21"/></svg>`,
-      description: 'Upload the class timetable (Excel or PDF). Review the extracted schedule per class/day before saving.',
+      description: 'Upload a class timetable PDF, review extracted periods and any warnings, then confirm before saving.',
       implemented: true,
       extractUrl: `${API_BASE}/admin/timetable/extract`,
       saveUrl: `${API_BASE}/admin/timetable/save`,
@@ -270,7 +270,7 @@
   let activeModule = 'calendar';
   // per-module state: file, rows, warnings, loading flags
   const state = {};
-  Object.keys(MODULES).forEach(k => state[k] = { file: null, rows: [], warnings: [], extracting: false, saving: false });
+  Object.keys(MODULES).forEach(k => state[k] = { file: null, rows: [], warnings: [], emptySlots: [], emptySlotsReviewed: false, extracting: false, saving: false });
 
   function uid() { return 'r_' + Math.random().toString(36).slice(2, 10); }
 
@@ -364,11 +364,70 @@
         <button class="btn btn-secondary" onclick="addRow()">+ Add row manually</button>
       </div>
 
-      ${s.warnings.length ? `
+
+      ${s.warnings.filter(w =>
+        !w.startsWith('Subject legend:')
+      ).length ? `
         <div class="banner banner-warn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-          <div>${s.warnings.length} row(s) need attention before saving:
-            <ul>${s.warnings.slice(0, 6).map(w => `<li>${escapeHtml(w)}</li>`).join('')}</ul>
+          <div>
+            <strong>Extraction warnings to review</strong>
+            <ul>
+              ${s.warnings.filter(w =>
+                !w.startsWith('Subject legend:')
+              ).map(w => `<li>${escapeHtml(w)}</li>`).join('')}
+            </ul>
+          </div>
+        </div>
+      ` : ''}
+
+      ${s.warnings.some(w =>
+        w.startsWith('Subject legend:')
+      ) ? `
+        <div class="banner banner-warn">
+          <div>
+            <strong>Subject legend notes</strong>
+            <ul>
+              ${s.warnings.filter(w =>
+                w.startsWith('Subject legend:')
+              ).map(w => `
+                <li>${escapeHtml(
+                  w.replace(/^Subject legend:\s*/, '')
+                )}</li>
+              `).join('')}
+            </ul>
+          </div>
+        </div>
+      ` : ''}
+
+      ${activeModule === 'timetable' && s.emptySlots.length ? `
+        <div class="banner banner-warn">
+          <div>
+            <strong>
+              ${s.emptySlots.length} blank or unreadable
+              timetable period(s)
+            </strong>
+            <p>
+              No activity was extracted for these periods.
+              Compare them with the original PDF before saving.
+            </p>
+            <ul>
+              ${s.emptySlots.map(slot => `
+                <li>
+                  ${escapeHtml(slot.day_of_week || '')}
+                  —
+                  ${escapeHtml(slot.time_slot || '')}
+                  (${escapeHtml(slot.status || 'requires review')})
+                </li>
+              `).join('')}
+            </ul>
+            <label style="display:block;margin-top:12px">
+              <input
+                type="checkbox"
+                ${s.emptySlotsReviewed ? 'checked' : ''}
+                onchange="confirmEmptySlots(this.checked)"
+              >
+              I have checked these periods against the PDF.
+            </label>
           </div>
         </div>
       ` : ''}
@@ -382,7 +441,11 @@
       </div>
 
       <div class="action-row">
-        <button class="btn btn-success" id="saveBtn" onclick="saveData()" ${!s.rows.length || s.saving ? 'disabled' : ''}>
+        <button class="btn btn-success" id="saveBtn" onclick="saveData()" ${!s.rows.length || s.saving ||
+          (activeModule === 'timetable' &&
+           s.emptySlots.length > 0 &&
+           !s.emptySlotsReviewed)
+          ? 'disabled' : ''}>
           ${s.saving ? '<span class="spinner"></span> Saving…' : `Confirm & save ${s.rows.length ? `(${s.rows.length})` : ''} to database`}
         </button>
       </div>
@@ -395,6 +458,11 @@
       e.preventDefault(); dz.classList.remove('drag');
       if (e.dataTransfer.files.length) onFileSelected(e.dataTransfer.files);
     });
+  }
+
+  function confirmEmptySlots(checked) {
+    state.timetable.emptySlotsReviewed = checked;
+    renderPage();
   }
 
   function renderTable(m, s) {
@@ -441,14 +509,31 @@
   }
 
   // ── FILE / EXTRACT / SAVE ──
+  function resetUploadReview(s) {
+    s.rows = [];
+    s.warnings = [];
+    s.emptySlots = [];
+    s.emptySlotsReviewed = false;
+    delete s._saveContext;
+  }
+
   function onFileSelected(files) {
     if (!files || !files.length) return;
-    state[activeModule].file = files[0];
+    const s = state[activeModule];
+    if (s.extracting || s.saving) {
+      showToast('Finish the current operation before selecting a new file.', 'error');
+      return;
+    }
+    resetUploadReview(s);
+    s.file = files[0];
     renderPage();
   }
 
   function clearFile() {
-    state[activeModule].file = null;
+    const s = state[activeModule];
+    if (s.extracting || s.saving) return;
+    s.file = null;
+    resetUploadReview(s);
     document.getElementById('fileInput').value = '';
     renderPage();
   }
@@ -476,7 +561,7 @@
   async function extractData() {
     const m = MODULES[activeModule];
     const s = state[activeModule];
-    if (!s.file) return;
+    if (!s.file || s.extracting || s.saving) return;
 
     if (!m.implemented) {
       // No backend route yet for this module — don't fabricate extracted
@@ -488,6 +573,8 @@
       return;
     }
 
+    s.emptySlotsReviewed = false;
+    delete s._saveContext;
     s.extracting = true;
     renderPage();
 
@@ -504,7 +591,12 @@
       if (!res.ok) throw new Error(data.detail || 'Extraction failed');
 
       s.rows = data.rows || data.events || [];
-      s.warnings = data.warnings || [];
+      s.warnings = Array.isArray(data.warnings)
+        ? data.warnings : [];
+      s.emptySlots = activeModule === 'timetable'
+        && Array.isArray(data.empty_slots)
+        ? data.empty_slots : [];
+      s.emptySlotsReviewed = false;
       showToast(`Extracted ${s.rows.length} row(s). Review before saving.`, 'success');
     } catch (e) {
       showToast(`Could not extract: ${e.message}`, 'error');
@@ -517,7 +609,13 @@
   async function saveData() {
     const m = MODULES[activeModule];
     const s = state[activeModule];
-    if (!s.rows.length || s.saving) return;
+    if (!s.rows.length || s.saving || s.extracting) return;
+
+    if (activeModule === 'timetable' &&
+        s.emptySlots.length > 0 && !s.emptySlotsReviewed) {
+      showToast('Review and confirm blank timetable periods before saving.', 'error');
+      return;
+    }
 
     if (!m.implemented) {
       showToast(`${m.label} save backend isn't connected yet. Implement POST ${m.saveUrl.replace(API_BASE, '')} to enable this.`, 'error');
@@ -607,8 +705,7 @@
       }
 
       showToast(`Saved ${data.inserted ?? s.rows.length} row(s) to the database.`, 'success');
-      s.rows = [];
-      s.warnings = [];
+      resetUploadReview(s);
       s.file = null;
     } catch (e) {
       showToast(`Could not save: ${e.message}`, 'error');
