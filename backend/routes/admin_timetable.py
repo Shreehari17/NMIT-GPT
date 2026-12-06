@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from google import genai
 from google.genai import types
 
-from RAG_ENGINE.src.db import get_supabase_client
+from RAG_ENGINE.src.db import get_admin_supabase_client
 from backend.auth_utils import get_current_user
 from backend.routes.timetable_validation import validate_extracted_rows
 from backend.routes.timetable_grid_extraction import extract_grid_first, parse_json
@@ -1386,7 +1386,7 @@ async def existing_timetable(
 ):
     _admin_only(current_user)
     try:
-        supabase = get_supabase_client()
+        supabase = get_admin_supabase_client()
         revision = _revision(supabase, class_name)
         result = (
             supabase.table(TIMETABLE_TABLE)
@@ -1425,7 +1425,7 @@ async def save_timetable(
     # the same transaction, then replaces ONLY rows with class = section.
     # An RPC failure never triggers a client-side delete/insert fallback.
     try:
-        result = get_supabase_client().rpc(
+        result = get_admin_supabase_client().rpc(
             "replace_class_timetable_v2",
             {"p_class": section, "p_rows": rows,
              "p_department": department,
