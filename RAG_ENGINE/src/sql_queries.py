@@ -798,6 +798,26 @@ def retrieve_chunks(params: dict) -> list:
             f"There are exactly {count} holidays in {month_name}: {names}."
         )]
 
+    if query_type == "count" and "holiday" in params.get("event_type", "").lower() and not params.get("month"):
+
+        rows = (
+            supabase.table("academic_calendar")
+            .select("event_name, event_date")
+            .eq("event_type", "holiday")
+            .order("event_date")
+            .execute()
+            .data
+        )
+
+        count = len(rows)
+        names = ", ".join(
+            f"{r['event_name']} ({r['event_date']})" for r in rows
+        )
+
+        return [make_chunk(
+            f"There are {count} recorded holidays: {names}."
+        )]
+
     data = query_calendar(params)
 
     if not data and params.get("is_college_open_query") and params.get("date"):
@@ -946,6 +966,12 @@ def query_faculty(params: dict) -> list:
         desig = params["designation"].lower()
         if "hod" in desig or "head" in desig:
             query = query.ilike("designation", f"%head%")
+        elif "grade i" in desig or "grade-i" in desig:
+            query = query.ilike("designation", "%grade-i%")
+        elif "grade ii" in desig or "grade-ii" in desig:
+            query = query.ilike("designation", "%grade-ii%")
+        elif "grade iii" in desig or "grade-iii" in desig:
+            query = query.ilike("designation", "%grade-iii%")
         elif "assistant" in desig or "asst" in desig:
             query = query.ilike("designation", f"%assistant professor%")
         elif "associate" in desig:
@@ -1423,6 +1449,7 @@ RESPONSE_TEMPLATES = {
     "google_scholar": "{name}'s Google Scholar profile: {value}",
     "orcid":          "{name}'s ORCID profile: {value}",
     "linkedin":       "{name}'s LinkedIn profile: {value}",
+    "areas_of_interest": "{name}'s areas of interest are: {value}.",
 }
 
 def get_faculty_direct_field(faculty_name: str, field: str) -> str | None:
@@ -1430,7 +1457,7 @@ def get_faculty_direct_field(faculty_name: str, field: str) -> str | None:
     try:
         supabase = get_supabase_client()
         result = supabase.table("faculty_biodata") \
-            .select(field) \
+            .select(f"name, {field}") \
             .ilike("name", f"%{faculty_name}%") \
             .limit(1) \
             .execute()
@@ -1442,7 +1469,7 @@ def get_faculty_direct_field(faculty_name: str, field: str) -> str | None:
         value = row.get(field)
 
         if isinstance(value, list):
-            value = value[0] if value else None
+            value = ", ".join(str(item) for item in value) if value else None
 
         if not value:
             return f"Sorry, {field.replace('_', ' ')} is not available for this faculty."

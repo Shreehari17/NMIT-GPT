@@ -58,7 +58,7 @@ OUTPUT SCHEMA:
     "faculty_timetable_query": true | false,    ← "what does Dr. X teach this week"
     "full_day_query": true | false,             ← "what's the schedule for 6A on Monday"
     "subject_schedule_query": true | false,     ← "when is DBMS for 6A?"
-    "direct_field": "email"|"designation"|"department"|"experience"|"joining_date"|"google_scholar"|"orcid"|"linkedin"|null,
+    "direct_field": "email"|"designation"|"department"|"experience"|"joining_date"|"google_scholar"|"orcid"|"linkedin"|"areas_of_interest"|null,
     "is_class_teacher_query": false}
 
 INTENT: timetable=schedule/period/timing | subjects=who teaches what/subjects/subject codes/list who teaches subject | faculty=profiles/HOD/count | lab=room/computers/config | calendar=holidays/events/exams | circular=official circulars/notices/rules/policies issued by the college (dress code, hostel rules, discipline, instructions, announcements) | general=other
@@ -70,6 +70,8 @@ TIMETABLE SUB-TYPES:
 - "when is DBMS for 6A" / "which period is OS" → subject_schedule_query: true, subject: "expanded name", class: "6A"
 - "what is happening on Friday period 3" (no class given) → day: "Friday", period: "3", class: null
 - "initials/short form/abbreviation for X"→intent:subjects, subject:X
+- "what is the timetable of 7A on Thursday" → intent:timetable, class:"7A", day:"Thursday", full_day_query:true
+- "show 7A timetable for Thursday" → intent:timetable, class:"7A", day:"Thursday", full_day_query:true
 - "Give today's timetable for 6D"->intent:timetable, date:yyyy-mm-dd,day:today's day,class:6D,full_day_query:True
 "what is the timetable of 6D on friday"→{"intent":"timetable","class":"6D","day":"Friday","full_day_query":true}
 
@@ -106,6 +108,10 @@ FACULTY RULES:
 - "who is hod of cse"→designation:"head of department", department:"CSE", faculty_name:null
 - HOD/head/head of dept→"head of department" | asst prof→"assistant professor" | assoc prof→"associate professor"
 - "how many assistant professors"→designation:"assistant professor", query_type:"count"
+- "list all assistant professor grade i" → intent:faculty, designation:"assistant professor grade-i", is_list_query:true
+- "list all assistant professor grade ii" → intent:faculty, designation:"assistant professor grade-ii", is_list_query:true
+- "list all assistant professor grade iii" → intent:faculty, designation:"assistant professor grade-iii", is_list_query:true
+- "list all assistant professors grade i, ii or iii" → intent:faculty, designation:"assistant professor", is_list_query:true
 - "list all faculty" → intent: faculty, is_list_query: true, designation: null
 - "list all faculty members" → intent: faculty, is_list_query: true, designation: null
 - "show all faculty" → intent: faculty, is_list_query: true, designation: null
@@ -113,18 +119,30 @@ FACULTY RULES:
 - "Dileep Reddy sir" → faculty_name: "Dileep Reddy"
 - "sir" at end of name must be stripped
 - "X email/mail/contact" → intent:faculty, faculty_name:"X", direct_field:"email"
+- "what is the email id of X" → intent:faculty, faculty_name:"X", direct_field:"email"
+- "what is the email of X" → intent:faculty, faculty_name:"X", direct_field:"email"
+- "email id of X" → intent:faculty, faculty_name:"X", direct_field:"email"
+- "give me X's email id" → intent:faculty, faculty_name:"X", direct_field:"email"
+- "tell me X's email address" → intent:faculty, faculty_name:"X", direct_field:"email"
 - "X linkedin/linked in" → intent:faculty, faculty_name:"X", direct_field:"linkedin"
 - "X google scholar/scholar/publications" → intent:faculty, faculty_name:"X", direct_field:"google_scholar"
 - "X orcid/orchid" → intent:faculty, faculty_name:"X", direct_field:"orcid"
 - "X designation/role/position" → intent:faculty, faculty_name:"X", direct_field:"designation"
 - "X experience/exp" → intent:faculty, faculty_name:"X", direct_field:"experience"
 - "X department/dept" → intent:faculty, faculty_name:"X", direct_field:"department"
+- "what are the areas of interest of X" → intent:faculty, faculty_name:"X", direct_field:"areas_of_interest"
+- "what are X's areas of interest" → intent:faculty, faculty_name:"X", direct_field:"areas_of_interest"
+- "what are X's research interests" → intent:faculty, faculty_name:"X", direct_field:"areas_of_interest"
+- "tell me about X's research interests" → intent:faculty, faculty_name:"X", direct_field:"areas_of_interest"
 
 CIRCULAR RULES:
 - Questions about a circular, notice, dress code, hostel rules, campus rules, what is allowed/not allowed, instructions from the principal/college → intent:"circular"
 - Dates of exams/holidays/events from the academic calendar stay intent:"calendar"
 - "dress code for girls in hostel"→{"intent":"circular"} | "is there any circular about hostel timings"→{"intent":"circular"} | "can boys wear shorts on campus"→{"intent":"circular"}
 FOLLOW-UP / CONVERSATION RULES:
+- Questions about whether students can sit, study, or occupy a particular campus block → intent:"circular"
+- "can students sit in architecture block" → intent:"circular"
+- "are students allowed to sit in architecture block" → intent:"circular"
 
 - When the current query refers to a previously mentioned faculty member using a pronoun or follow-up phrase, use the Recent conversation to resolve the faculty member.
 - "her", "him", "his", "she", "he", "they", "their" refer to the most recently relevant faculty member mentioned in the conversation.
@@ -155,7 +173,16 @@ CALENDAR RULES:
   Example: "is there college on 2026-05-25 (Monday)" → date:"2026-05-25"
   Example: "schedule on 2026-05-26 (Tuesday)" → date:"2026-05-26", day:"Tuesday"
   When query contains "(current period is N)" → period:"N" exactly.
+- "when do classes commence for sem 5" → intent:calendar, event_name:"Commencement of Classes"
+- "when do classes commence for sem 7" → intent:calendar, event_name:"Commencement of Classes"
+- "when do classes start for semester 5/7" → intent:calendar, event_name:"Commencement of Classes"
 - "when does sem start/classes begin/college reopens"→event_name:"Commencement of Classes"
+- "when is the last day of classes" → intent:calendar, event_name:"Last Working Day"
+- "when do classes end" → intent:calendar, event_name:"Last Working Day"
+- "how many holidays are there" → intent:calendar, event_type:"holiday", query_type:"count"
+- "total number of holidays" → intent:calendar, event_type:"holiday", query_type:"count"
+- "count all holidays" → intent:calendar, event_type:"holiday", query_type:"count"
+- "what is the last working day" → intent:calendar, event_name:"Last Working Day"
 - "summer vacation duration/how long is summer vacation"→query_type:"gap", event_name:"Summer Vacations", event_name_2:"Registration Odd (5th & 7th) Semester"
 - Strip "Starts"/"Ends" from event_name always
 -"Unless explicitly labeled as an end date, all dates in the database represent the start date of the event or vacation period."
