@@ -21,34 +21,207 @@ Those values are an OUTPUT FORMAT EXAMPLE, NOT a timetable to copy. Read the ima
 If header is unreadable return time_slots:[]; do not guess.
 """
 
-DAY_PROMPT = """Read ONLY the {day} ROW in this full-page college timetable image.
-The column times are VERIFIED FROM THE HEADER in left-to-right order:
+
+DAY_PROMPT = """You are extracting a college timetable from a full-page image.
+
+TASK:
+Read ONLY the {day} row in the weekly timetable grid.
+
+The time columns have already been extracted and validated.
+They appear in exact LEFT-TO-RIGHT order:
+
 {slots}
-The section ID for output is {section}.
-IMPORTANT: The page has a timetable, an IMPORTANT DATES block on the right,
-and a SUBJECT LEGEND below. Use legend ONLY to expand subject codes seen in the
-grid. Do NOT read schedules from legend, other day rows, or dates box.
 
-Read visually LEFT to RIGHT by grid column, not PDF OCR reading order.
-Each printed column corresponds to exactly one listed time slot.
-Merged horizontal activity cells cover ONLY their actual spanned columns.
-Vertically merged BREAK/LUNCH cells may apply to multiple day rows, but ONLY
-if they visibly intersect the {day} row. Never shift a subject to an adjacent
-column. Never place a class or lab into a BREAK or LUNCH column unless the
-actual cell visibly spans that column. Avoid duplicate lunch rows.
+The verified section ID is: {section}
 
-For any occupied cell, output one row per ACTUALLY occupied timetable period.
-If a subject is illegible, output null subject_code and a warning; do not
-invent a plausible subject. If a column is blank, emit no row for that slot.
-Only use one of the supplied exact time_slot strings, copied verbatim.
-Keep 7A/6A class label provided above; use it for EVERY row.
-Return ONLY JSON with shape:
-{{"rows":[{{"class":"{section}","day_of_week":"{day}",
-"time_slot":"09:00-09:55","subject_code":null,"activity":"Library",
-"is_lab":false,"lab_id":null}}],"warnings":[]}}
-The row above is ONLY a FORMAT example; do not copy Library unless visible.
-Before returning, independently check every row against the {day} image cells.
+Use exactly this section ID for EVERY extracted row.
+Never assume or hardcode any semester, class, or section.
+
+IMPORTANT DOCUMENT STRUCTURE:
+The document may contain:
+- A weekly timetable grid
+- A subject-code legend
+- Important dates or announcements
+- Faculty details or room information
+
+Extract schedule entries ONLY from the timetable grid.
+
+Use the subject legend ONLY to expand subject codes that are
+actually printed inside the timetable grid.
+
+Never extract timetable entries from unrelated document sections.
+
+------------------------------------------------------------
+1. VISUAL COLUMN ALIGNMENT
+------------------------------------------------------------
+
+Read the requested weekday visually from LEFT TO RIGHT.
+
+Each supplied time slot corresponds to one timetable column.
+
+For every column:
+- Identify its actual horizontal boundaries.
+- Identify the cell occupying that column in the requested day.
+- Read the subject code or activity inside that cell.
+- Never shift an activity to an adjacent column.
+- Never infer an activity from neighboring weekdays.
+- Do not fill blank timetable cells with invented entries.
+
+The physical grid boundaries take priority over OCR reading order.
+
+------------------------------------------------------------
+2. HORIZONTALLY MERGED CELLS
+------------------------------------------------------------
+
+Some timetable activities span multiple consecutive periods.
+
+For every horizontally merged cell:
+- Identify its visible left and right boundaries.
+- Determine exactly which time columns it occupies.
+- Emit ONE row for EACH occupied time slot.
+- Repeat the same activity across those occupied periods.
+- Never extend an activity beyond its actual cell boundary.
+
+Do not assume that laboratories, training sessions,
+electives, or projects occupy any fixed number of periods.
+
+Determine their duration ONLY from the visible grid.
+
+------------------------------------------------------------
+3. VERTICALLY MERGED BREAK AND LUNCH CELLS
+------------------------------------------------------------
+
+BREAK and LUNCH may be displayed in vertically merged cells
+shared across several weekdays.
+
+For the requested {day}:
+- Check whether the BREAK column intersects that day's row.
+- Check whether the LUNCH column intersects that day's row.
+- If a shared BREAK or LUNCH cell covers the requested day,
+  emit the corresponding entry for that time slot.
+- Do not omit a shared BREAK or LUNCH merely because its text
+  appears vertically centered in another weekday's row.
+- Do not duplicate BREAK or LUNCH.
+- Do not invent BREAK or LUNCH when the actual timetable
+  shows another activity spanning that column.
+
+Use the exact supplied time slot.
+
+------------------------------------------------------------
+4. SUBJECT CODE ACCURACY
+------------------------------------------------------------
+
+Read subject codes directly from the timetable grid.
+
+- Copy every character carefully.
+- Distinguish similar-looking characters such as 3/G,
+  0/O, 1/I, 5/S, and 6/G.
+- Preserve all explicitly printed elective options.
+- Preserve subject-code groups separated by slashes.
+- Do not replace a printed code with a plausible code.
+- Do not infer missing codes from the subject legend.
+
+Use the subject legend only to expand the names of codes
+that have already been identified in the timetable grid.
+
+If a subject code is unreadable:
+- Set subject_code to null.
+- Preserve any clearly readable activity.
+- Add a specific warning.
+
+------------------------------------------------------------
+5. LABORATORIES AND ACTIVITIES
+------------------------------------------------------------
+
+For laboratories:
+- Preserve the printed subject code.
+- Preserve the laboratory name or activity.
+- Preserve lab identifiers when visible.
+- Set is_lab to true when the cell represents a lab.
+
+For non-laboratory activities:
+- Preserve the exact activity name when readable.
+- Do not invent a subject code.
+- Set is_lab to false unless the cell clearly represents
+  a laboratory session.
+
+Do not infer laboratory duration from its subject name.
+
+------------------------------------------------------------
+6. TIME SLOT RULES
+------------------------------------------------------------
+
+Only use time_slot values from the verified list:
+
+{slots}
+
+Copy the time_slot string exactly.
+
+Do not:
+- Create new time intervals.
+- Modify verified time boundaries.
+- Merge separate time slots into one output row.
+- Assign two different activities to the same time slot.
+- Assign an activity to a column it does not visibly occupy.
+
+If a cell is genuinely blank, emit no row for that column.
+
+If the content or cell boundary is uncertain, add a warning
+instead of inventing information.
+
+------------------------------------------------------------
+7. FINAL VISUAL VERIFICATION
+------------------------------------------------------------
+
+Before returning JSON, independently compare the extracted
+records with the actual {day} row in the image.
+
+Verify all of the following:
+
+1. Every extracted entry belongs to {day}.
+2. Every entry uses the verified section ID {section}.
+3. Every time slot matches its physical grid column.
+4. Every merged cell occupies exactly its visible periods.
+5. Shared BREAK and LUNCH cells are correctly represented.
+6. Every subject code matches the printed grid.
+7. All printed elective options are preserved.
+8. No occupied timetable period has been omitted.
+9. No activity extends into an unrelated adjacent cell.
+10. No subject, laboratory, or activity has been invented.
+
+When visual evidence is insufficient, report a specific
+warning rather than silently guessing.
+
+------------------------------------------------------------
+8. OUTPUT FORMAT
+------------------------------------------------------------
+
+Return ONLY valid JSON.
+
+Use exactly this structure:
+
+{{
+  "rows": [
+    {{
+      "class": "{section}",
+      "day_of_week": "{day}",
+      "time_slot": "09:00-09:55",
+      "subject_code": null,
+      "activity": "Library",
+      "is_lab": false,
+      "lab_id": null
+    }}
+  ],
+  "warnings": []
+}}
+
+The example above demonstrates the JSON structure ONLY.
+Do not output Library unless it is actually visible in the
+requested weekday's timetable row.
+
+Return no Markdown, explanations, or text outside JSON.
 """
+
 
 _ROMAN = {"I":1,"II":2,"III":3,"IV":4,"V":5,"VI":6,"VII":7,"VIII":8}
 
@@ -67,35 +240,88 @@ def normalize_section(raw: Any, filename: str = "") -> str | None:
     return None
 
 
-def validated_header(header: Any, filename: str = "") -> tuple[str,list[str],list[str]]:
+def validated_header(header: Any, filename: str = "") -> tuple[str, list[str], list[str]]:
     if not isinstance(header, dict):
-        raise ValueError('Header extraction did not return an object')
-    warnings = list(header.get('warnings') or []) if isinstance(header.get('warnings'), list) else []
-    section = normalize_section(header.get('class_label'))
+        raise ValueError("Header extraction did not return an object")
+
+    warnings = (
+        list(header.get("warnings") or [])
+        if isinstance(header.get("warnings"), list)
+        else []
+    )
+
+    section = normalize_section(header.get("class_label"))
     filename_section = normalize_section(filename)
+
     if filename_section and section and filename_section != section:
-        raise ValueError(f'Section in PDF ({section}) conflicts with file name ({filename_section}); verify document')
+        raise ValueError(
+            f"Section in PDF ({section}) conflicts with file name "
+            f"({filename_section}); verify document"
+        )
+
     if not section:
-        # File name is a user-controlled hint, not proof; mark for review.
         if not filename_section:
-            raise ValueError('Section label is unreadable; cannot assign timetable records')
+            raise ValueError(
+                "Section label is unreadable; cannot assign timetable records"
+            )
+
         section = filename_section
-        warnings.append(f'Section label unreadable: used filename hint {section}; admin must confirm')
-    proposed = header.get('time_slots')
+        warnings.append(
+            f"Section label unreadable: used filename hint "
+            f"{section}; admin must confirm"
+        )
+
+    proposed = header.get("time_slots")
+
     if not isinstance(proposed, list) or not 4 <= len(proposed) <= 14:
-        raise ValueError('Time header missing or implausible; no timetable rows accepted')
+        raise ValueError(
+            "Time header missing or implausible; no timetable rows accepted"
+        )
+
     slots = []
     previous_end = None
+
     for value in proposed:
         normalized = time_slot(value)
+
+        # Handle malformed separators in printed timetable headers.
+        # Example: 3:20:4:15 -> 3:20-4:15
+        if normalized is None and isinstance(value, str):
+            malformed = re.fullmatch(
+                r"\s*(\d{1,2}):(\d{2}):(\d{1,2}):(\d{2})\s*",
+                value,
+            )
+
+            if malformed:
+                h1, m1, h2, m2 = malformed.groups()
+                candidate = f"{h1}:{m1}-{h2}:{m2}"
+
+                normalized = time_slot(candidate)
+
+                if normalized:
+                    warnings.append(
+                        f"Printed time header '{value}' contains "
+                        f"an ambiguous separator; interpreted as "
+                        f"'{normalized}'. Admin must verify."
+                    )
+
         if not normalized or normalized in slots:
-            raise ValueError(f'Invalid/duplicate printed time header: {value!r}')
-        start, end = normalized.split('-')
+            raise ValueError(
+                f"Invalid/duplicate printed time header: {value!r}"
+            )
+
+        start, end = normalized.split("-")
+
         if previous_end is not None and start < previous_end:
-            raise ValueError(f'Overlapping or unordered time headers near {value!r}')
+            raise ValueError(
+                f"Overlapping or unordered time headers near {value!r}"
+            )
+
         previous_end = end
         slots.append(normalized)
+
     return section, slots, warnings
+
 
 
 def check_day_rows(result: Any, day: str, section: str, slots: list[str]) -> tuple[list[dict],list[str]]:

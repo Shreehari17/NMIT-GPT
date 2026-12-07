@@ -270,7 +270,7 @@
   let activeModule = 'calendar';
   // per-module state: file, rows, warnings, loading flags
   const state = {};
-  Object.keys(MODULES).forEach(k => state[k] = { file: null, rows: [], warnings: [], emptySlots: [], emptySlotsReviewed: false, warningsReviewed: false, correctionProposals: [], extracting: false, saving: false });
+  Object.keys(MODULES).forEach(k => state[k] = { file: null, rows: [], warnings: [], emptySlots: [], emptySlotsReviewed: false, warningsReviewed: false, correctionProposals: [], subjects: [], facultyResolution: [], facultyOptions: [], facultyResolutionError: '', facultyReviewed: false, facultyValidation: null, facultyValidationError: '', facultyValidating: false, extracting: false, saving: false });
 
   function uid() { return 'r_' + Math.random().toString(36).slice(2, 10); }
 
@@ -471,6 +471,188 @@
         </div>
       ` : ''}
 
+      ${activeModule === 'timetable' && s.subjects.length ? `
+        <div class="review-section">
+          <div class="review-head">
+            <h3>Subject–Faculty Preview</h3>
+            <span class="review-count">${s.subjects.length} subjects</span>
+          </div>
+          <p style="margin-bottom:12px;font-size:12px;color:var(--text-secondary)">
+            Extracted from the PDF subject legend. Verify against the
+            original document. Faculty assignments are not saved yet.
+          </p>
+          <div class="table-wrap"><div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Code</th>
+                  <th>Subject</th>
+                  <th>Initials</th>
+                  <th>Faculty</th>
+                  <th>Room / Lab</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${s.subjects.map(subject => `
+                  <tr>
+                    <td style="padding:10px">${escapeHtml(subject.code || '')}</td>
+                    <td style="padding:10px">${escapeHtml(subject.name || '')}</td>
+                    <td style="padding:10px">${escapeHtml(subject.initials || '')}</td>
+                    <td style="padding:10px">${escapeHtml(subject.faculty || '')}</td>
+                    <td style="padding:10px">${escapeHtml(subject.room || '')}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div></div>
+        </div>
+      ` : ''}
+
+      ${activeModule === 'timetable' && s.facultyResolutionError ? `
+        <div class="banner banner-warn">
+          Faculty matching unavailable:
+          ${escapeHtml(s.facultyResolutionError)}
+          Timetable extraction remains available.
+        </div>
+      ` : ''}
+
+      ${activeModule === 'timetable' && s.facultyResolution.length ? `
+        <div class="review-section">
+          <div class="review-head">
+            <h3>Faculty Identity Resolution</h3>
+            <span class="review-count">Preview only — not saved</span>
+          </div>
+          <div class="table-wrap"><div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Subject</th>
+                  <th>Batch</th>
+                  <th>Extracted Faculty</th>
+                  <th>Selected Faculty</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${s.facultyResolution.flatMap((subject, subjectIndex) =>
+                  (subject.assignments || []).map((a, assignmentIndex) => `
+                    <tr>
+                      <td style="padding:10px">${escapeHtml(subject.code || '')}</td>
+                      <td style="padding:10px">${escapeHtml(a.batch || 'Whole section')}</td>
+                      <td style="padding:10px">${escapeHtml(a.faculty || '')}</td>
+                      <td style="padding:10px">
+                        ${a.status === 'all_faculty'
+                          ? 'All Faculty — no individual assignment'
+                          : `
+                            <select
+                              style="width:100%;min-width:220px;padding:7px"
+                              onchange="selectTimetableFaculty(${subjectIndex}, ${assignmentIndex}, this.value)"
+                            >
+                              <option value="">Select faculty...</option>
+                              ${s.facultyOptions.map(f => `
+                                <option value="${escapeAttr(f.faculty_id)}"
+                                  ${(Object.prototype.hasOwnProperty.call(
+                                    a, 'selected_faculty_id'
+                                  ) ? a.selected_faculty_id : a.faculty_id) === f.faculty_id ? 'selected' : ''}>
+                                  ${escapeHtml(f.name)} (${escapeHtml(f.faculty_id)})
+                                </option>
+                              `).join('')}
+                            </select>
+                          `}
+                      </td>
+                      <td style="padding:10px">
+                        ${escapeHtml(
+                          Object.prototype.hasOwnProperty.call(a, 'selected_faculty_id')
+                            ? (!a.selected_faculty_id
+                                ? 'cleared — review required'
+                                : a.selected_faculty_id === a.faculty_id
+                                  ? a.status || 'matched'
+                                  : a.faculty_id
+                                    ? 'admin changed'
+                                    : 'admin selected')
+                            : a.status || 'unknown'
+                        )}
+                      </td>
+                    </tr>
+                  `)
+                ).join('')}
+              </tbody>
+            </table>
+          </div></div>
+        </div>
+      ` : ''}
+
+      ${activeModule === 'timetable' && s.facultyResolution.length ? `
+        <div class="review-section">
+
+          <div class="review-head">
+            <h3>Confirm faculty assignments</h3>
+            <span class="review-count">
+              Validation only — no database writes
+            </span>
+          </div>
+
+          <div class="banner banner-info">
+            <div>
+              Check every faculty and batch assignment against
+              the original timetable PDF. Resolve unknown
+              faculty identities before validating.
+
+              <label style="display:block;margin-top:12px">
+                <input
+                  type="checkbox"
+                  ${s.facultyReviewed ? 'checked' : ''}
+                  ${s.facultyValidating ? 'disabled' : ''}
+                  onchange="confirmFacultyReview(this.checked)"
+                >
+                I have reviewed the subject–faculty assignments
+                against the original PDF.
+              </label>
+            </div>
+          </div>
+
+          <div style="margin-top:12px">
+            <button
+              type="button"
+              class="btn btn-secondary"
+              onclick="validateFacultyMappings()"
+              ${!s.facultyReviewed ||
+                s.facultyValidating ||
+                s.extracting ||
+                s.saving ||
+                s.facultyResolutionError
+                  ? 'disabled'
+                  : ''}
+            >
+              ${s.facultyValidating
+                ? 'Validating...'
+                : 'Validate faculty mappings'}
+            </button>
+          </div>
+
+          ${s.facultyValidationError ? `
+            <div class="banner banner-error">
+              ${escapeHtml(s.facultyValidationError)}
+            </div>
+          ` : ''}
+
+          ${s.facultyValidation ? `
+            <div class="banner banner-success">
+              <div>
+                <strong>Faculty validation passed</strong>
+                <p>
+                  ${s.facultyValidation.valid_assignments}
+                  assignment(s) validated for
+                  ${escapeHtml(s.facultyValidation.section)}.
+                  Nothing has been saved to the subjects table.
+                </p>
+              </div>
+            </div>
+          ` : ''}
+
+        </div>
+      ` : ''}
+
       <div class="review-section">
         <div class="review-head">
           <h3>Review & edit</h3>
@@ -480,12 +662,12 @@
       </div>
 
       <div class="action-row">
-        <button class="btn btn-success" id="saveBtn" onclick="saveData()" ${!s.rows.length || s.saving ||
+        <button class="btn btn-success" id="saveBtn" onclick="saveData()" ${activeModule === 'timetable' || !s.rows.length || s.saving ||
           (activeModule === 'timetable' &&
            ((s.emptySlots.length > 0 && !s.emptySlotsReviewed) ||
             (s.warnings.length > 0 && !s.warningsReviewed)))
           ? 'disabled' : ''}>
-          ${s.saving ? '<span class="spinner"></span> Saving…' : `Confirm & save ${s.rows.length ? `(${s.rows.length})` : ''} to database`}
+          ${activeModule === 'timetable' ? 'Demo preview — database save disabled' : (s.saving ? '<span class="spinner"></span> Saving…' : `Confirm & save ${s.rows.length ? `(${s.rows.length})` : ''} to database`)}
         </button>
       </div>
     `;
@@ -552,6 +734,13 @@
     s.rows = [];
     s.warnings = [];
     s.correctionProposals = [];
+    s.subjects = [];
+    s.facultyResolution = [];
+    s.facultyOptions = [];
+    s.facultyResolutionError = '';
+    s.facultyReviewed = false;
+    s.facultyValidation = null;
+    s.facultyValidationError = '';
     s.emptySlots = [];
     s.emptySlotsReviewed = false;
     s.warningsReviewed = false;
@@ -593,6 +782,137 @@
 
     renderPage();
     showToast('Suggestion applied. Review the updated row.', 'success');
+  }
+
+  function selectTimetableFaculty(subjectIndex, assignmentIndex, facultyId) {
+    const s = state.timetable;
+
+    if (s.extracting || s.saving) return;
+
+    const assignment =
+      s.facultyResolution[subjectIndex]?.assignments?.[assignmentIndex];
+
+    if (!assignment || assignment.status === 'all_faculty') return;
+
+    const faculty = s.facultyOptions.find(
+      f => f.faculty_id === facultyId
+    );
+
+    assignment.selected_faculty_id = faculty ? faculty.faculty_id : null;
+    assignment.selected_faculty_name = faculty ? faculty.name : null;
+
+    s.facultyReviewed = false;
+    s.facultyValidation = null;
+    s.facultyValidationError = '';
+    s.warningsReviewed = false;
+    delete s._saveContext;
+
+    renderPage();
+  }
+
+  function confirmFacultyReview(checked) {
+    const s = state.timetable;
+
+    if (s.facultyValidating || s.extracting || s.saving) return;
+
+    s.facultyReviewed = checked;
+    s.facultyValidation = null;
+    s.facultyValidationError = '';
+
+    renderPage();
+  }
+
+  async function validateFacultyMappings() {
+    if (activeModule !== 'timetable') return;
+
+    const s = state.timetable;
+
+    if (s.facultyValidating || s.extracting || s.saving) return;
+
+    if (!s.facultyReviewed ||
+        !s.facultyResolution.length ||
+        s.facultyResolutionError) {
+      showToast(
+        'Review and confirm faculty assignments first.',
+        'error'
+      );
+      return;
+    }
+
+    const sections = [...new Set(
+      s.rows.map(row => String(row.class || '').trim())
+    )];
+
+    if (
+      sections.length !== 1 ||
+      !/^[0-9]{1,2}[A-Z]$/.test(sections[0])
+    ) {
+      showToast(
+        'Expected one valid timetable section.',
+        'error'
+      );
+      return;
+    }
+
+    s.facultyValidating = true;
+    s.facultyValidation = null;
+    s.facultyValidationError = '';
+
+    renderPage();
+
+    try {
+      const response = await fetch(
+        `${API_BASE}/admin/timetable/validate-faculty`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${getToken()}`
+          },
+          body: JSON.stringify({
+            section: sections[0],
+            subjects: s.facultyResolution,
+            confirm_faculty_review: true
+          })
+        }
+      );
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          typeof result.detail === 'string'
+            ? result.detail
+            : 'Faculty validation failed'
+        );
+      }
+
+      if (
+        result.preview_only !== true ||
+        !Array.isArray(result.assignments)
+      ) {
+        throw new Error('Invalid validation response');
+      }
+
+      s.facultyValidation = result;
+
+      showToast(
+        'Faculty mappings validated. Not saved yet.',
+        'success'
+      );
+
+    } catch (error) {
+      s.facultyValidationError = error.message;
+
+      showToast(
+        'Faculty validation failed.',
+        'error'
+      );
+
+    } finally {
+      s.facultyValidating = false;
+      renderPage();
+    }
   }
 
   function confirmWarnings(checked) {
@@ -684,6 +1004,55 @@
       if (!res.ok) throw new Error(data.detail || 'Extraction failed');
 
       s.rows = data.rows || data.events || [];
+      s.subjects = activeModule === 'timetable'
+        && Array.isArray(data.subjects)
+        ? data.subjects : [];
+      s.facultyResolution = [];
+      s.facultyOptions = [];
+      s.facultyResolutionError = '';
+      s.facultyReviewed = false;
+      s.facultyValidation = null;
+      s.facultyValidationError = '';
+
+      if (activeModule === 'timetable' && s.subjects.length) {
+        try {
+          const facultyResponse = await fetch(
+            `${API_BASE}/admin/timetable/resolve-faculty`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${getToken()}`
+              },
+              body: JSON.stringify({ subjects: s.subjects })
+            }
+          );
+
+          const facultyData = await facultyResponse.json();
+
+          if (!facultyResponse.ok) {
+            throw new Error(
+              typeof facultyData.detail === 'string'
+                ? facultyData.detail
+                : 'Faculty lookup failed'
+            );
+          }
+
+          if (!Array.isArray(facultyData.subjects)) {
+            throw new Error('Invalid faculty-resolution response');
+          }
+
+          if (!Array.isArray(facultyData.faculty_options)) {
+            throw new Error('Faculty options missing from resolver response');
+          }
+
+          s.facultyResolution = facultyData.subjects;
+          s.facultyOptions = facultyData.faculty_options;
+        } catch (facultyError) {
+          s.facultyResolutionError = facultyError.message;
+        }
+      }
+
       s.warnings = Array.isArray(data.warnings)
         ? data.warnings : [];
       s.correctionProposals = activeModule === 'timetable'
@@ -704,6 +1073,10 @@
   }
 
   async function saveData() {
+    if (activeModule === 'timetable') {
+      showToast('Exam demo: timetable saving is disabled.', 'error');
+      return;
+    }
     const m = MODULES[activeModule];
     const s = state[activeModule];
     if (!s.rows.length || s.saving || s.extracting) return;

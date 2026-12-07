@@ -1561,3 +1561,191 @@ async def save_timetable(
     return {"success": True, "inserted": inserted, "class": section,
             "department": department, "mode": "atomic_class_replace_v2",
             "subgroup_records_untouched": not is_subgroup(section)}
+
+
+# FACULTY RESOLUTION PREVIEW ENDPOINT
+from backend.routes.timetable_faculty_resolution import (
+    resolve_faculty,
+    parse_batch_faculty,
+)
+
+
+class FacultyResolutionRequest(BaseModel):
+    subjects: list[dict[str, Any]]
+
+
+@router.post("/resolve-faculty")
+async def resolve_timetable_faculty(
+    request: FacultyResolutionRequest,
+    current_user=Depends(get_current_user),
+):
+    _admin_only(current_user)
+
+    if not 1 <= len(request.subjects) <= 100:
+        raise HTTPException(
+            status_code=422,
+            detail="Expected 1 to 100 subject entries.",
+        )
+
+    try:
+        faculty_rows = (
+            get_admin_supabase_client()
+            .table("faculty_biodata")
+            .select("faculty_id,name,faculty_shortform")
+            .limit(501)
+            .execute()
+            .data
+        ) or []
+    except Exception:
+        logger.exception("Faculty lookup failed")
+        raise HTTPException(
+            status_code=503,
+            detail="Could not load faculty records.",
+        )
+
+    if len(faculty_rows) > 500:
+        raise HTTPException(
+            status_code=503,
+            detail="Faculty lookup limit exceeded.",
+        )
+
+    results = []
+
+    for subject in request.subjects:
+        code = subject.get("code")
+        faculty_text = subject.get("faculty")
+
+        if not isinstance(code, str) or not code.strip():
+            raise HTTPException(
+                status_code=422,
+                detail="Each subject requires a valid code.",
+            )
+
+        if not isinstance(faculty_text, str) or len(faculty_text) > 500:
+            raise HTTPException(
+                status_code=422,
+                detail="Each subject requires faculty text.",
+            )
+
+        batch_entries = parse_batch_faculty(faculty_text)
+
+        if batch_entries:
+            assignments = [
+                {
+                    **entry,
+                    **resolve_faculty(
+                        entry["faculty"], faculty_rows
+                    ),
+                }
+                for entry in batch_entries
+            ]
+        elif any(symbol in faculty_text for symbol in (":", "+", "/", "|")):
+            assignments = [{
+                "faculty": faculty_text,
+                "batch": None,
+                "status": "requires_review",
+                "faculty_id": None,
+            }]
+        else:
+            assignments = [{
+                "faculty": faculty_text,
+                "batch": None,
+                **resolve_faculty(faculty_text, faculty_rows),
+            }]
+
+        results.append({
+            "code": code,
+            "name": subject.get("name", ""),
+            "initials": subject.get("initials", ""),
+            "room": subject.get("room", ""),
+            "assignments": assignments,
+        })
+
+    faculty_options = sorted(
+        [
+            {
+                "faculty_id": row["faculty_id"],
+                "name": row["name"],
+                "faculty_shortform": row.get("faculty_shortform"),
+            }
+            for row in faculty_rows
+            if row.get("faculty_id") and row.get("name")
+        ],
+        key=lambda row: row["name"].casefold(),
+    )
+
+    return {
+        "success": True,
+        "subjects": results,
+        "faculty_options": faculty_options,
+        "preview_only": True,
+    }
+
+
+# FACULTY ASSIGNMENT VALIDATION ENDPOINT
+from backend.routes.timetable_faculty_validation import (
+    validate_faculty_assignments,
+)
+
+
+class FacultyAssignmentValidationRequest(BaseModel):
+    section: str
+    subjects: list[dict[str, Any]]
+    confirm_faculty_review: bool = False
+
+
+@router.post("/validate-faculty")
+async def validate_timetable_faculty(
+    request: FacultyAssignmentValidationRequest,
+    current_user=Depends(get_current_user),
+):
+    _admin_only(current_user)
+
+    # Reject missing confirmation before accessing Supabase.
+    if not request.confirm_faculty_review:
+        raise HTTPException(
+            status_code=409,
+            detail="Faculty review confirmation required.",
+        )
+
+    try:
+        faculty_rows = (
+            get_admin_supabase_client()
+            .table("faculty_biodata")
+            .select("faculty_id")
+            .limit(501)
+            .execute()
+            .data
+        ) or []
+
+        if len(faculty_rows) > 500:
+            raise RuntimeError("Faculty lookup limit exceeded")
+
+    except Exception:
+        logger.exception("Faculty validation lookup failed")
+        raise HTTPException(
+            status_code=503,
+            detail="Could not verify faculty records.",
+        )
+
+    try:
+        validated = validate_faculty_assignments(
+            section=request.section,
+            resolved_subjects=request.subjects,
+            faculty_rows=faculty_rows,
+            confirmed=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
+
+    return {
+        "success": True,
+        "section": request.section,
+        "assignments": validated["assignments"],
+        "special_entries": validated["special_entries"],
+        "valid_assignments": len(validated["assignments"]),
+        "preview_only": True,
+    }

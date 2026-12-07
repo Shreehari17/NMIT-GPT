@@ -13,20 +13,131 @@ from typing import Any
 
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
 
-LAYOUT_PROMPT = """Analyze the page as an image, using VISUAL boundaries rather than OCR order.
-Return ONLY JSON, in normalized coordinates 0..1000 relative to image width/height:
-{"class_label":"exact section printed above timetable", "grid_bbox":[left,top,right,bottom],
- "header_bbox":[left,top,right,bottom],
- "day_bboxes":{"Monday":[left,top,right,bottom],"Tuesday":...,"Wednesday":...,
- "Thursday":...,"Friday":...,"Saturday":...},
- "legend_bbox":[left,top,right,bottom] or null, "warnings":[]}
-Grid is the DAY×PERIOD table, NOT the nearby important-dates box or subject legend.
-Each day_bbox MUST contain only the actual timetable cells of THAT day, including
-its DAY LABEL at the left and the entire row to the far right. Do not cross into
-neighboring days. header_bbox is ONLY the time-header row. legend_bbox is the
-code/name reference table below the timetable (if present). Every bbox uses
-[left,top,right,bottom]. Missing or uncertain day: OMIT it and add warning.
-Avoid guesswork; accurately locate table borders before answering."""
+
+LAYOUT_PROMPT = """Analyze the WEEKLY TIMETABLE GRID in this image.
+
+Your task is ONLY to locate the timetable grid, its time-header
+region, each individual weekday row, and the optional subject legend.
+
+Do not extract timetable subjects or activities in this step.
+
+IMPORTANT:
+This extractor expects a timetable where:
+- Time periods are arranged as VERTICAL COLUMNS.
+- Monday through Saturday are arranged as HORIZONTAL ROWS.
+- Each weekday occupies a narrow horizontal band.
+- The header is above the weekday rows.
+
+If the document uses another orientation, do not invent
+bounding boxes. Report that the layout is unsupported.
+
+------------------------------------------------------------
+GRID DETECTION
+------------------------------------------------------------
+
+Identify the rectangular weekly timetable grid.
+
+Exclude:
+- Subject legends
+- Important dates
+- Faculty details
+- Unrelated tables or announcements
+
+grid_bbox must cover the entire timetable grid.
+
+header_bbox must cover only the time-header row.
+
+------------------------------------------------------------
+WEEKDAY ROW DETECTION
+------------------------------------------------------------
+
+Identify the horizontal band corresponding to EACH weekday.
+
+For every day_bbox:
+- Locate the weekday label on the LEFT side.
+- Identify the TOP and BOTTOM boundaries of that day.
+- Extend the crop horizontally across ALL time columns.
+- Include exactly ONE weekday row.
+- Do not include the preceding or following weekday.
+
+CRITICAL:
+
+All weekday row boxes should have approximately the SAME
+LEFT and RIGHT boundaries.
+
+Their TOP and BOTTOM boundaries must differ.
+
+Monday should appear above Tuesday.
+Tuesday should appear above Wednesday.
+Continue in weekday order through Saturday.
+
+Do NOT return cumulative bounding boxes.
+
+Incorrect example:
+Monday covers Monday only.
+Tuesday covers Monday + Tuesday.
+Wednesday covers Monday + Tuesday + Wednesday.
+
+This is FORBIDDEN.
+
+Each weekday must have its own independent horizontal crop.
+
+Vertically merged BREAK/LUNCH cells may cross weekday boundaries.
+Do not expand an entire day_bbox to include adjacent weekdays
+merely to capture those labels.
+
+------------------------------------------------------------
+BOUNDING BOX FORMAT
+------------------------------------------------------------
+
+Return coordinates normalized to 0..1000 relative to the
+FULL IMAGE width and height.
+
+Every box uses:
+
+[left, top, right, bottom]
+
+Verify:
+0 <= left < right <= 1000
+0 <= top < bottom <= 1000
+
+For weekday boxes:
+- The height should cover only that weekday's horizontal band.
+- Boxes must not span multiple weekdays.
+- Boxes must not be cumulative.
+- Boxes must be inside the timetable grid.
+
+If a weekday cannot be isolated confidently,
+omit that weekday and add a warning.
+
+------------------------------------------------------------
+OUTPUT
+------------------------------------------------------------
+
+Return ONLY valid JSON:
+
+{
+  "class_label": "exact class or section printed",
+  "grid_bbox": [left, top, right, bottom],
+  "header_bbox": [left, top, right, bottom],
+  "day_bboxes": {
+    "Monday": [left, top, right, bottom],
+    "Tuesday": [left, top, right, bottom],
+    "Wednesday": [left, top, right, bottom],
+    "Thursday": [left, top, right, bottom],
+    "Friday": [left, top, right, bottom],
+    "Saturday": [left, top, right, bottom]
+  },
+  "legend_bbox": null,
+  "warnings": []
+}
+
+The coordinate names above are format placeholders,
+not literal values.
+
+Return no Markdown or explanations outside JSON.
+"""
+
 
 DAY_PROMPT = """You are reading ONLY the {day} row from a real college timetable.
 Images supplied: 1) TIME HEADERS, 2) ONLY THIS DAY'S GRID ROW,
@@ -100,11 +211,44 @@ def png_bytes(image) -> bytes:
     return bio.getvalue()
 
 
+
 def provider_json(client, model: str, prompt: str, pictures: list) -> dict[str, Any]:
+    import random
+    import time
     from google.genai import types
-    contents = [prompt] + [types.Part.from_bytes(data=png_bytes(im), mime_type="image/png") for im in pictures]
-    response = client.models.generate_content(model=model, contents=contents)
-    return parse_json(response.text)
+    from google.genai.errors import APIError
+
+    contents = [prompt] + [
+        types.Part.from_bytes(
+            data=png_bytes(im),
+            mime_type="image/png"
+        )
+        for im in pictures
+    ]
+
+    max_attempts = 3
+
+    for attempt in range(max_attempts):
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=contents,
+            )
+            return parse_json(response.text)
+
+        except APIError as exc:
+            status = getattr(exc, "code", None)
+
+            # Retry only temporary provider failures.
+            if status not in (429, 500, 502, 503, 504):
+                raise
+
+            if attempt == max_attempts - 1:
+                raise
+
+            delay = (2 ** attempt) + random.uniform(0, 1)
+            time.sleep(delay)
+
 
 
 def extract_grid_first(client, model: str, document: bytes, mime_type: str) -> dict[str, Any]:
@@ -143,12 +287,24 @@ def extract_grid_first(client, model: str, document: bytes, mime_type: str) -> d
                 continue
             try:
                 rect = bbox(day_boxes[day], image.size)
+                print(
+                f"[GRID DEBUG] day={day} "
+                f"grid={grid} "
+                f"day_rect={rect} "
+                f"grid_height={grid[3] - grid[1]} "
+                f"day_height={rect[3] - rect[1]} "
+                f"ratio={(rect[3] - rect[1]) / max(1, grid[3] - grid[1]):.3f}",
+                flush=True,
+                )
                 # Crop must stay inside the timetable grid's horizontal extent.
                 if rect[0] < grid[0] - image.width * 0.03 or rect[2] > grid[2] + image.width * 0.03:
                     raise ValueError("day row is outside timetable grid")
                 # Do not trust day boxes that span multiple days.
                 if rect[3] - rect[1] > (grid[3] - grid[1]) * 0.35:
                     raise ValueError("day row extends across multiple days")
+                # Reject a day crop that extends vertically beyond the grid.
+                if rect[1] < grid[1] or rect[3] > grid[3]:
+                    raise ValueError("day row extends outside timetable grid")
                 pictures = [header_image, image.crop(rect)]
                 if legend_image is not None:
                     pictures.append(legend_image)
