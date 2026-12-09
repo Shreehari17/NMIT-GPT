@@ -18,7 +18,7 @@ if ANSWER_PROVIDER == "ollama":
             "http://127.0.0.1:11434/v1"
         ),
         api_key=os.getenv("OLLAMA_API_KEY", "ollama"),
-        timeout=float(os.getenv("OLLAMA_TIMEOUT", "120")),
+        timeout=float(os.getenv("OLLAMA_TIMEOUT", "300")),
         max_retries=0,
     )
 

@@ -782,7 +782,7 @@ def retrieve_chunks(params: dict) -> list:
         rows = (
             supabase.table("academic_calendar")
             .select("*")
-            .eq("event_type", "holiday")
+            .ilike("event_type", "%holiday%")
             .gte("event_date", f"{month}-01")
             .lte("event_date", f"{month}-{last_day:02d}")
             .order("event_date", desc=False)
@@ -796,6 +796,26 @@ def retrieve_chunks(params: dict) -> list:
 
         return [make_chunk(
             f"There are exactly {count} holidays in {month_name}: {names}."
+        )]
+
+    if query_type == "count" and "holiday" in params.get("event_type", "").lower() and not params.get("month"):
+
+        rows = (
+            supabase.table("academic_calendar")
+            .select("event_name, event_date")
+            .ilike("event_type", "%holiday%")
+            .order("event_date")
+            .execute()
+            .data
+        )
+
+        count = len(rows)
+        names = ", ".join(
+            f"{r['event_name']} ({r['event_date']})" for r in rows
+        )
+
+        return [make_chunk(
+            f"There are {count} recorded holidays: {names}."
         )]
 
     data = query_calendar(params)
@@ -925,7 +945,8 @@ def query_faculty(params: dict) -> list:
         name = " ".join(name.split())
 
         if name:
-            query = query.ilike("name", f"%{name}%")
+            name_pattern = "%" + "%".join(name.split()) + "%"
+            query = query.ilike("name", name_pattern)
             filters_applied = True
     if params.get("department"):
         dept = params["department"].lower()
@@ -946,6 +967,12 @@ def query_faculty(params: dict) -> list:
         desig = params["designation"].lower()
         if "hod" in desig or "head" in desig:
             query = query.ilike("designation", f"%head%")
+        elif "gradeiii" in desig.replace("-", "").replace(" ", ""):
+            query = query.filter("designation", "imatch", r"assistant[[:space:]-]+professor.*grade[[:space:]-]*iii([^[:alpha:]]|$)")
+        elif "gradeii" in desig.replace("-", "").replace(" ", ""):
+            query = query.filter("designation", "imatch", r"assistant[[:space:]-]+professor.*grade[[:space:]-]*ii([^[:alpha:]]|$)")
+        elif "gradei" in desig.replace("-", "").replace(" ", ""):
+            query = query.filter("designation", "imatch", r"assistant[[:space:]-]+professor.*grade[[:space:]-]*i([^[:alpha:]]|$)")
         elif "assistant" in desig or "asst" in desig:
             query = query.ilike("designation", f"%assistant professor%")
         elif "associate" in desig:
@@ -1423,15 +1450,41 @@ RESPONSE_TEMPLATES = {
     "google_scholar": "{name}'s Google Scholar profile: {value}",
     "orcid":          "{name}'s ORCID profile: {value}",
     "linkedin":       "{name}'s LinkedIn profile: {value}",
+    "areas_of_interest": "{name}'s areas of interest are: {value}.",
 }
 
 def get_faculty_direct_field(faculty_name: str, field: str) -> str | None:
     """Directly fetch a single field for a faculty — no LLM needed."""
+    allowed_fields = {
+        "email",
+        "designation",
+        "department",
+        "experience",
+        "joining_date",
+        "google_scholar",
+        "orcid",
+        "linkedin",
+        "areas_of_interest",
+    }
+
+    if field not in allowed_fields:
+        return None
     try:
         supabase = get_supabase_client()
+        # Match ordered name tokens across honorifics/middle initials.
+        # E.g. Deepthi Shetty -> %Deepthi%Shetty% -> Ms. Deepthi J Shetty.
+        import re
+        cleaned_name = re.sub(r"\bma['’]?am\b", " ", faculty_name or "", flags=re.I)
+        name_tokens = [
+            t for t in re.findall(r"[A-Za-z0-9]+", cleaned_name)
+            if t.casefold() not in {"dr", "mr", "mrs", "ms", "prof", "sir", "mam", "maam", "madam"}
+        ]
+        if not name_tokens:
+            return None
+        name_pattern = "%" + "%".join(name_tokens) + "%"
         result = supabase.table("faculty_biodata") \
-            .select(field) \
-            .ilike("name", f"%{faculty_name}%") \
+            .select(f"name, {field}") \
+            .ilike("name", name_pattern) \
             .limit(1) \
             .execute()
 
@@ -1442,7 +1495,7 @@ def get_faculty_direct_field(faculty_name: str, field: str) -> str | None:
         value = row.get(field)
 
         if isinstance(value, list):
-            value = value[0] if value else None
+            value = ", ".join(str(item) for item in value) if value else None
 
         if not value:
             return f"Sorry, {field.replace('_', ' ')} is not available for this faculty."
