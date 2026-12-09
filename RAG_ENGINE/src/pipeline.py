@@ -1469,7 +1469,42 @@ def answer_query(
             "CHUNK:",
             c["content"]
         )
+    # ========================================================
+    # DIRECT TIMETABLE RESPONSE — BYPASS LLM
+    # ========================================================
 
+    if intent == "timetable":
+        def timetable_sort_key(chunk):
+            content = chunk.get("content", "")
+            match = re.search(
+                r"(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})",
+                content
+            )
+            return (0, match.group(1)) if match else (1, "")
+
+        sorted_chunks = sorted(chunks, key=timetable_sort_key)
+
+        class_name = parsed.get("class")
+        day_name = parsed.get("day")
+
+        heading = "Timetable"
+        if class_name:
+            heading += f" for class {class_name}"
+        if day_name:
+            heading += f" on {day_name}"
+
+        answer = heading + ":\n" + "\n".join(
+            f"{i}. {chunk['content']}"
+            for i, chunk in enumerate(sorted_chunks, 1)
+        )
+
+        print("DIRECT TIMETABLE RESPONSE: LLM BYPASSED")
+
+        return {
+            "query": user_query,
+            "answer": answer,
+            "chunks_used": sorted_chunks
+        }
     # ========================================================
     # CHOOSE PROMPT
     # ========================================================
