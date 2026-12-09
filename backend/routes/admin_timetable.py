@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from google import genai
 from google.genai import types
+import supabase
 
 from RAG_ENGINE.src.db import get_supabase_client
 from backend.auth_utils import get_current_user
@@ -1461,6 +1462,30 @@ def _revision(supabase, section):
         raise RuntimeError("Invalid class revision; check installed SQL RPC")
     return revision
 
+def _subjects_revision(supabase, section: str) -> str:
+    result = (
+        supabase.table("subjects_section_revisions")
+        .select("revision")
+        .eq("class", section)
+        .limit(1)
+        .execute()
+    )
+
+    records = result.data or []
+
+    # PostgreSQL md5('[]') — revision for a section with no subjects.
+    if not records:
+        return "d751713988987e9331980363e24189ce"
+
+    revision = records[0].get("revision")
+
+    if not isinstance(revision, str) or not re.fullmatch(
+        r"[0-9a-f]{32}", revision
+    ):
+        raise RuntimeError("Could not obtain a valid subjects revision.")
+
+    return revision
+
 
 @router.post("/validate")
 async def validate_timetable_save(
@@ -1480,8 +1505,14 @@ class TimetableReplaceRequest(TimetableSaveRequest):
     confirm_replace: bool = False
     confirm_content_review: bool = False
     confirm_subgroup: bool = False
+    confirm_faculty_review: bool = False
+
     department: str
     expected_revision: str
+    expected_subjects_revision: str
+
+    subjects: list[dict[str, Any]]
+    review_metadata: dict[str, Any]
 
 
 @router.get("/existing")
@@ -1493,6 +1524,7 @@ async def existing_timetable(
     try:
         supabase = get_admin_supabase_client()
         revision = _revision(supabase, class_name)
+        subjects_revision = _subjects_revision(supabase, class_name)
         result = (
             supabase.table(TIMETABLE_TABLE)
             .select('class,day_of_week,time_slot,subject_code,activity,is_lab,lab_id,Dept')
@@ -1506,7 +1538,69 @@ async def existing_timetable(
         raise HTTPException(status_code=503, detail="Could not preview existing timetable or its revision.")
     return {"class": class_name, "rows": rows, "count": len(rows),
             "revision": revision, "is_subgroup": is_subgroup(class_name),
+            "subjects_revision": subjects_revision,
             "departments": sorted({str(r['Dept']) for r in rows if r.get('Dept')})}
+
+
+@router.get("/subjects-existing")
+async def get_existing_subjects(
+    class_name: str = Query(...),
+    current_user=Depends(get_current_user),
+):
+    _admin_only(current_user)
+
+    section = class_name.strip().upper()
+
+    if not re.fullmatch(r"[0-9]{1,2}[A-Z]", section):
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid class name.",
+        )
+
+    try:
+        supabase = get_admin_supabase_client()
+        revision = _subjects_revision(supabase, section)
+
+        main_result = (
+            supabase.table("subjects")
+            .select("class")
+            .eq("class", section)
+            .limit(501)
+            .execute()
+        )
+
+        subgroup_result = (
+            supabase.table("subjects")
+            .select("class")
+            .like("class", f"{section}-*")
+            .limit(501)
+            .execute()
+        )
+
+        records = (
+            (main_result.data or [])
+            + (subgroup_result.data or [])
+        )
+
+
+
+        if len(records) > 500:
+            raise RuntimeError("Too many subject records to preview.")
+
+        return {
+            "class": section,
+            "revision": revision,
+            "count": len(records),
+        }
+
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logging.exception("Could not preview existing subjects")
+        raise HTTPException(
+            status_code=503,
+            detail="Could not safely preview existing subject records.",
+        ) from exc
 
 
 @router.post("/save")
@@ -1515,6 +1609,61 @@ async def save_timetable(
     current_user=Depends(get_current_user),
 ):
     _admin_only(current_user)
+    if not request.confirm_faculty_review:
+        raise HTTPException(
+            status_code=409,
+            detail="Faculty assignments must be reviewed before saving.",
+        )
+
+    if not isinstance(request.subjects, list) or not request.subjects:
+        raise HTTPException(
+        status_code=422,
+        detail="No validated faculty assignments were supplied.",
+    )
+
+    metadata = request.review_metadata
+
+    required_arrays = (
+    "empty_slots",
+    "correction_proposals",
+    "special_entries",
+    "warnings",
+    )
+
+    if not isinstance(metadata, dict):
+        raise HTTPException(status_code=422, detail="Invalid review metadata.")
+
+    for key in required_arrays:
+        if not isinstance(metadata.get(key), list):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid review metadata: {key}.",
+            )
+
+    confirmations = metadata.get("review_confirmations")
+    if not isinstance(confirmations, dict):
+        raise HTTPException(
+            status_code=422,
+            detail="Review confirmations are missing.",
+        )
+
+    if(
+        confirmations.get("warnings") is not True
+        or confirmations.get("empty_slots") is not True
+        or confirmations.get("faculty") is not True
+    ):
+        raise HTTPException(
+        status_code=409,
+        detail="All timetable review sections must be confirmed.",
+        )
+
+    if metadata.get("source_filename") is not None and not isinstance(
+        metadata["source_filename"], str
+    ):
+        raise HTTPException(
+        status_code=422,
+        detail="Invalid source filename.",
+    )
     try:
         section, rows = validate_save_rows(request.rows)
         department = validate_department(request.department)
@@ -1531,15 +1680,40 @@ async def save_timetable(
         raise HTTPException(status_code=409, detail="Separate subgroup confirmation required.")
     if not re.fullmatch(r'[0-9a-f]{32}', request.expected_revision):
         raise HTTPException(status_code=422, detail="Invalid revision token; preview the class again.")
+
     # The database function locks the exact class, checks the revision inside
     # the same transaction, then replaces ONLY rows with class = section.
     # An RPC failure never triggers a client-side delete/insert fallback.
+    supabase = get_admin_supabase_client()
+
+    if not re.fullmatch(
+        r"[0-9a-f]{32}", request.expected_subjects_revision
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid subjects revision token; preview the class again.",
+        )
+    current_subjects_revision = _subjects_revision(
+        supabase, section
+    )
+
+    if current_subjects_revision != request.expected_subjects_revision:
+        raise HTTPException(
+            status_code=409,
+            detail="Subject or faculty data changed since preview. Refresh and review again.",
+        )
     try:
-        result = get_admin_supabase_client().rpc(
-            "replace_class_timetable_v2",
-            {"p_class": section, "p_rows": rows,
-             "p_department": department,
-             "p_expected_revision": request.expected_revision}
+        result = supabase.rpc(
+            "replace_class_timetable_and_subjects_v2",
+            {
+            "p_class": section,
+            "p_rows": rows,
+            "p_subjects": request.subjects,
+            "p_department": department,
+            "p_expected_timetable_revision": request.expected_revision,
+            "p_expected_subjects_revision": request.expected_subjects_revision,
+            "p_review_metadata": request.review_metadata,
+            }
         ).execute()
     except Exception as exc:
         from backend.services.timetable_db_errors import classify_save_error
@@ -1553,14 +1727,36 @@ async def save_timetable(
             detail=detail,
         ) from exc
 
-    inserted = result.data
-    if not isinstance(inserted, int) or inserted != len(rows):
-        logger.error("Unexpected save RPC result: %r", inserted)
-        raise HTTPException(status_code=503, detail=(
-            "Unexpected response. Check database before retrying; do not double-save."))
-    return {"success": True, "inserted": inserted, "class": section,
-            "department": department, "mode": "atomic_class_replace_v2",
-            "subgroup_records_untouched": not is_subgroup(section)}
+    saved = result.data
+
+    if isinstance(saved, list):
+        saved = saved[0] if saved else None
+
+    if (
+        not isinstance(saved, dict)
+        or saved.get("timetable_rows") != len(rows)
+        or saved.get("metadata_saved") is not True
+        or not saved.get("audit_id")
+    ):
+        logger.error("Unexpected combined save RPC result: %r", saved)
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Unexpected save response. Check timetable, subjects "
+                "and audit record before retrying."
+            ),
+        )
+
+    return {
+        "success": True,
+        "inserted": saved["timetable_rows"],
+        "class": section,
+        "department": department,
+        "audit_id": saved["audit_id"],
+        "metadata_saved": True,
+        "mode": "atomic_class_replace_v2",
+        "subgroup_records_untouched": not is_subgroup(section),
+    }
 
 
 # FACULTY RESOLUTION PREVIEW ENDPOINT

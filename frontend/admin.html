@@ -662,12 +662,13 @@
       </div>
 
       <div class="action-row">
-        <button class="btn btn-success" id="saveBtn" onclick="saveData()" ${activeModule === 'timetable' || !s.rows.length || s.saving ||
+        <button class="btn btn-success" id="saveBtn" onclick="saveData()" ${!s.rows.length || s.saving || s.extracting ||
           (activeModule === 'timetable' &&
            ((s.emptySlots.length > 0 && !s.emptySlotsReviewed) ||
-            (s.warnings.length > 0 && !s.warningsReviewed)))
+            (s.warnings.length > 0 && !s.warningsReviewed) ||
+            !s.facultyReviewed || !s.facultyValidation))
           ? 'disabled' : ''}>
-          ${activeModule === 'timetable' ? 'Demo preview — database save disabled' : (s.saving ? '<span class="spinner"></span> Saving…' : `Confirm & save ${s.rows.length ? `(${s.rows.length})` : ''} to database`)}
+          ${s.saving ? '<span class="spinner"></span> Saving…' : `Confirm & save ${s.rows.length ? `(${s.rows.length})` : ''} to database`}
         </button>
       </div>
     `;
@@ -962,6 +963,9 @@
     state[activeModule].rows[i][key] = value;
     if (activeModule === 'timetable') {
       state.timetable.warningsReviewed = false;
+      state.timetable.warningsReviewed = false;
+      state.timetable.facultyReviewed = false;
+      state.timetable.facultyValidation = null;
     }
     // live-clear the "bad" flag styling without a full re-render/jank while typing
     const m = MODULES[activeModule];
@@ -1072,124 +1076,208 @@
     }
   }
 
-  async function saveData() {
-    if (activeModule === 'timetable') {
-      showToast('Exam demo: timetable saving is disabled.', 'error');
-      return;
-    }
-    const m = MODULES[activeModule];
-    const s = state[activeModule];
-    if (!s.rows.length || s.saving || s.extracting) return;
+async function saveData() {
+  const m = MODULES[activeModule];
+  const s = state[activeModule];
 
-    if (activeModule === 'timetable' &&
-        s.emptySlots.length > 0 && !s.emptySlotsReviewed) {
-      showToast('Review and confirm blank timetable periods before saving.', 'error');
-      return;
-    }
+  if (!s.rows.length || s.saving || s.extracting) return;
 
-    if (activeModule === 'timetable' &&
-        s.warnings.length > 0 && !s.warningsReviewed) {
-      showToast('Review and confirm extraction warnings before saving.', 'error');
-      return;
-    }
-
-    if (!m.implemented) {
-      showToast(`${m.label} save backend isn't connected yet. Implement POST ${m.saveUrl.replace(API_BASE, '')} to enable this.`, 'error');
-      return;
-    }
-
-    s.saving = true;
-    renderPage();
-
-    try {
-      if (activeModule === 'timetable') {
-        // Validate BEFORE touching the database. Never skip malformed rows.
-        const validation = await fetch(`${API_BASE}/admin/timetable/validate`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` },
-          body: JSON.stringify({ rows: s.rows }),
-        });
-        const checked = await validation.json();
-        if (!validation.ok) throw new Error(checked.detail || 'Timetable validation failed');
-
-        const existingResponse = await fetch(
-          `${API_BASE}/admin/timetable/existing?class_name=${encodeURIComponent(checked.class)}`,
-          { headers: { Authorization: `Bearer ${getToken()}` } }
-        );
-        const existing = await existingResponse.json();
-        if (!existingResponse.ok) throw new Error(existing.detail || 'Cannot preview existing timetable');
-        if (!/^[a-f0-9]{32}$/.test(existing.revision || '')) throw new Error('Missing revision protection; install v2 SQL first');
-
-        const oldDept = (existing.departments || []).join(', ');
-        const departmentInput = window.prompt(
-          `Department for ${checked.class} (required; stored in Dept):`,
-          oldDept && !oldDept.includes(',') ? oldDept : 'CSE'
-        );
-        if (departmentInput === null) return;
-        const department = departmentInput.trim();
-        if (!/^[A-Za-z][A-Za-z0-9 &/\-]{0,49}$/.test(department)) {
-          throw new Error('Enter a valid department (for example CSE).');
-        }
-
-        const preview = (existing.rows || []).slice(0, 8)
-          .map(r => `${r.day_of_week} ${r.time_slot}: ${r.subject_code || r.activity || 'blank'}`)
-          .join('\n');
-        const message =
-          `Class: ${checked.class} | Department: ${department}\n` +
-          `Existing rows to replace: ${existing.count}\n` +
-          `Reviewed rows to write: ${checked.valid_rows}\n` +
-          (oldDept ? `Existing department(s): ${oldDept}\n` : '') +
-          (existing.is_subgroup
-            ? 'SUBGROUP UPDATE: This replaces this subgroup alone.\n'
-            : 'Main class update: existing subgroup classes remain untouched.\n') +
-          (preview ? `\nFirst existing rows being replaced:\n${preview}\n` : '') +
-          '\nProceed only after verifying the proposed rows against the PDF and backing up current data.';
-        if (!window.confirm(message)) return;
-        if (existing.is_subgroup &&
-            !window.confirm(`SECOND CONFIRMATION: Replace subgroup ${checked.class} only?`)) return;
-
-        s._saveContext = {
-          department,
-          expected_revision: existing.revision,
-          confirm_subgroup: !!existing.is_subgroup,
-        };
-      }
-
-      const res = await fetch(m.saveUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` },
-        body: JSON.stringify(activeModule === 'timetable'
-          ? { rows: s.rows, confirm_replace: true, confirm_content_review: true, ...s._saveContext }
-          : { events: s.rows }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        if (activeModule === 'timetable' && res.status === 503) {
-          throw new Error(
-            'Database response uncertain. Do NOT save again yet. ' +
-            'Refresh the existing timetable and verify whether the changes were stored. ' +
-            (data.detail || '')
-          );
-        }
-        if (activeModule === 'timetable' && res.status === 409) {
-          throw new Error(
-            'Timetable conflict. Refresh the existing timetable and review again. ' +
-            (data.detail || '')
-          );
-        }
-        throw new Error(data.detail || 'Save failed');
-      }
-
-      showToast(`Saved ${data.inserted ?? s.rows.length} row(s) to the database.`, 'success');
-      resetUploadReview(s);
-      s.file = null;
-    } catch (e) {
-      showToast(`Could not save: ${e.message}`, 'error');
-    } finally {
-      s.saving = false;
-      renderPage();
-    }
+  if (activeModule === 'timetable' &&
+      s.emptySlots.length > 0 && !s.emptySlotsReviewed) {
+    showToast('Review and confirm blank timetable periods before saving.', 'error');
+    return;
   }
+
+  if (activeModule === 'timetable' &&
+      s.warnings.length > 0 && !s.warningsReviewed) {
+    showToast('Review and confirm extraction warnings before saving.', 'error');
+    return;
+  }
+
+  if (!m.implemented) {
+    showToast(
+      `${m.label} save backend isn't connected yet. Implement POST ${m.saveUrl.replace(API_BASE, '')} to enable this.`,
+      'error'
+    );
+    return;
+  }
+
+  s.saving = true;
+  renderPage();
+
+  try {
+    let timetablePayload = null;
+
+    if (activeModule === 'timetable') {
+      if (!s.facultyReviewed || !s.facultyValidation) {
+        throw new Error('Review and validate faculty assignments before saving.');
+      }
+
+      const validation = await fetch(`${API_BASE}/admin/timetable/validate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${getToken()}`
+        },
+        body: JSON.stringify({ rows: s.rows }),
+      });
+
+      const checked = await validation.json();
+      if (!validation.ok) {
+        throw new Error(checked.detail || 'Timetable validation failed');
+      }
+
+      const existingResponse = await fetch(
+        `${API_BASE}/admin/timetable/existing?class_name=${encodeURIComponent(checked.class)}`,
+        { headers: { Authorization: `Bearer ${getToken()}` } }
+      );
+
+      const existing = await existingResponse.json();
+      if (!existingResponse.ok) {
+        throw new Error(existing.detail || 'Cannot preview existing timetable');
+      }
+
+      if (!/^[a-f0-9]{32}$/.test(existing.revision || '')) {
+        throw new Error('Missing timetable revision protection.');
+      }
+
+      // This endpoint must return the subjects revision for the same class.
+      const subjectsResponse = await fetch(
+        `${API_BASE}/admin/timetable/subjects-existing?class_name=${encodeURIComponent(checked.class)}`,
+        { headers: { Authorization: `Bearer ${getToken()}` } }
+      );
+
+      const subjectsExisting = await subjectsResponse.json();
+      if (!subjectsResponse.ok) {
+        throw new Error(subjectsExisting.detail || 'Cannot preview existing subjects');
+      }
+
+      if (!/^[a-f0-9]{32}$/.test(subjectsExisting.revision || '')) {
+        throw new Error('Missing subjects revision protection.');
+      }
+
+      const assignments = s.facultyValidation.assignments;
+      if (!Array.isArray(assignments) || !assignments.length) {
+        throw new Error('No validated faculty assignments are available.');
+      }
+
+      const oldDept = (existing.departments || []).join(', ');
+      const departmentInput = window.prompt(
+        `Department for ${checked.class} (required; stored in Dept):`,
+        oldDept && !oldDept.includes(',') ? oldDept : 'CSE'
+      );
+
+      if (departmentInput === null) return;
+
+      const department = departmentInput.trim();
+      if (!/^[A-Za-z][A-Za-z0-9 &/\-]{0,49}$/.test(department)) {
+        throw new Error('Enter a valid department (for example CSE).');
+      }
+
+      const preview = (existing.rows || []).slice(0, 8)
+        .map(r => `${r.day_of_week} ${r.time_slot}: ${r.subject_code || r.activity || 'blank'}`)
+        .join('\n');
+
+      const message =
+        `Class: ${checked.class} | Department: ${department}\n` +
+        `Existing timetable rows to replace: ${existing.count}\n` +
+        `Reviewed timetable rows to write: ${checked.valid_rows}\n` +
+        `Existing subject records: ${subjectsExisting.count ?? 'unknown'}\n` +
+        (oldDept ? `Existing department(s): ${oldDept}\n` : '') +
+        (existing.is_subgroup
+          ? 'SUBGROUP UPDATE: This replaces this subgroup alone.\n'
+          : 'Main class update: existing subgroup classes remain untouched.\n') +
+        (preview ? `\nFirst existing rows being replaced:\n${preview}\n` : '') +
+        '\nProceed only after verifying the proposed rows and faculty assignments against the PDF.';
+
+      if (!window.confirm(message)) return;
+
+      if (existing.is_subgroup &&
+          !window.confirm(`SECOND CONFIRMATION: Replace subgroup ${checked.class} only?`)) {
+        return;
+      }
+
+      s._saveContext = {
+        department,
+        expected_revision: existing.revision,
+        expected_subjects_revision: subjectsExisting.revision,
+        confirm_subgroup: !!existing.is_subgroup,
+      };
+
+      timetablePayload = {
+        rows: s.rows,
+        subjects: assignments,
+        confirm_replace: true,
+        confirm_content_review: true,
+        confirm_faculty_review: true,
+        confirm_subgroup: !!existing.is_subgroup,
+        department,
+        expected_revision: existing.revision,
+        expected_subjects_revision: subjectsExisting.revision,
+        review_metadata: {
+          source_filename: s.file?.name || null,
+          empty_slots: s.emptySlots || [],
+          correction_proposals: s.correctionProposals || [],
+          special_entries: s.facultyValidation.special_entries || [],
+          warnings: s.warnings || [],
+          review_confirmations: {
+            warnings: s.warningsReviewed === true,
+            empty_slots: s.emptySlotsReviewed === true,
+            faculty: s.facultyReviewed === true,
+          },
+        },
+      };
+    }
+
+    const res = await fetch(m.saveUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getToken()}`
+      },
+      body: JSON.stringify(
+        activeModule === 'timetable'
+          ? timetablePayload
+          : { events: s.rows }
+      ),
+    });
+
+    const data = await res.json();
+
+    if (!res.ok) {
+      if (activeModule === 'timetable' && res.status === 503) {
+        throw new Error(
+          'Database response uncertain. Do NOT save again yet. ' +
+          'Verify the timetable, subjects and audit record first. ' +
+          (data.detail || '')
+        );
+      }
+
+      if (activeModule === 'timetable' && res.status === 409) {
+        throw new Error(
+          'Timetable or subjects changed since preview. Refresh and review again. ' +
+          (data.detail || '')
+        );
+      }
+
+      throw new Error(data.detail || 'Save failed');
+    }
+
+    showToast(
+      `Saved ${data.timetable_rows ?? data.inserted ?? s.rows.length} timetable row(s).`,
+      'success'
+    );
+
+    resetUploadReview(s);
+    s.file = null;
+
+  } catch (e) {
+    showToast(`Could not save: ${e.message}`, 'error');
+  } finally {
+    s.saving = false;
+    renderPage();
+  }
+}
 
   // ── UTIL ──
   function showToast(msg, kind) {
