@@ -1568,7 +1568,7 @@ def answer_query(
     answer = generate_llm_answer(prompt, chat_history=chat_history)
     print(f"LLM TIME: {time.time() - t3:.2f}s")
     print(f"TOTAL TIME: {time.time() - start:.2f}s")
-    import re
+
 
     answer = re.sub(r'(\d)\n(\d)', r'\1\2', answer)
 
