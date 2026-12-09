@@ -107,11 +107,23 @@ def generate_llm_answer(
             reasoning_effort="low",
         )
 
-    answer = response.choices[0].message.content
+    # Diagnostic information
+    choice = response.choices[0]
+    message = choice.message
+
+    print("LLM FINISH REASON:", choice.finish_reason)
+    print("LLM USAGE:", response.usage)
+    print("LLM CONTENT LENGTH:", len(message.content or ""))
+
+    reasoning = getattr(message, "reasoning", None)
+    print("LLM REASONING LENGTH:", len(reasoning or ""))
+
+    print("LLM REFUSAL:", getattr(message, "refusal", None))
+
+    # Extract and validate answer
+    answer = message.content
 
     if not answer:
-        raise RuntimeError(
-            "LLM returned an empty answer."
-        )
+        raise RuntimeError("LLM returned an empty answer.")
 
     return answer.strip()
