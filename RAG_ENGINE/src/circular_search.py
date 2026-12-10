@@ -38,25 +38,142 @@ def _readable(iso):
         return ""
 
 
+
 def find_circulars(query: str, chat_history: list = None, min_sim: float = MIN_SIM_FORCED) -> list:
     supabase = get_supabase_client()
-    emb = embed_query(_search_text(query, chat_history or []))
-    hits = supabase.rpc("match_circulars", {"query_embedding": emb, "match_count": CHUNK_CANDIDATES}).execute().data or []
+    search_text = _search_text(query, chat_history or [])
+
+    # Lightweight deployment: use Supabase keyword search instead of embeddings.
+    if os.getenv("LITE_MODE", "false").lower() == "true":
+        import re
+
+        stopwords = {
+            "the", "is", "are", "a", "an", "of", "for", "to", "in",
+            "on", "at", "do", "does", "can", "could", "what", "where",
+            "when", "how", "many", "much", "any", "there", "we",
+            "students", "student", "college", "nmit"
+        }
+
+        terms = [
+            word for word in re.findall(r"[a-zA-Z0-9]+", search_text.lower())
+            if len(word) >= 3 and word not in stopwords
+        ]
+
+        # Small domain-specific expansions improve keyword recall.
+        expansions = {
+            "timings": ["timing", "hours", "opening"],
+            "timing": ["timings", "hours", "opening"],
+            "library": ["librarian"],
+            "medical": ["health", "clinic", "first aid"],
+            "facilities": ["facility", "infrastructure"],
+            "facility": ["facilities", "infrastructure"],
+            "attendance": ["shortage", "condonation"],
+            "backlog": ["arrear", "supplementary"],
+        }
+
+        search_terms = list(dict.fromkeys(
+            terms + [
+                synonym
+                for term in terms
+                for synonym in expansions.get(term, [])
+            ]
+        ))
+
+        matches = {}
+
+        for term in search_terms[:8]:
+            result = (
+                supabase.table("unified_embeddings")
+                .select("source_id, chunk_type, chunk_index, raw_text, metadata")
+                .eq("source_type", "circular")
+                .ilike("raw_text", f"%{term}%")
+                .limit(100)
+                .execute()
+            )
+
+            for row in result.data or []:
+                cid = row.get("source_id")
+                if not cid:
+                    continue
+
+                entry = matches.setdefault(cid, {"score": 0, "rows": {}})
+                entry["score"] += 1
+                entry["rows"][row.get("chunk_index")] = row
+
+        ranked = sorted(
+            matches.items(),
+            key=lambda item: item[1]["score"],
+            reverse=True
+        )[:MAX_CIRCULARS]
+
+        docs = []
+
+        for cid, result in ranked:
+            chunks = sorted(
+                result["rows"].values(),
+                key=lambda row: row.get("chunk_index") or 0
+            )
+
+            if not chunks:
+                continue
+
+            meta = chunks[0].get("metadata") or {}
+            sections = []
+
+            for row in chunks:
+                if str(row.get("chunk_type", "")).startswith("00_"):
+                    continue
+
+                raw_text = row.get("raw_text") or ""
+                body = raw_text.split("\n", 1)[1] if "\n" in raw_text else raw_text
+                section = (row.get("metadata") or {}).get("section", "Section")
+                sections.append(f"[{section}]\n{body}")
+
+            docs.append({
+                "circular_id": cid,
+                "similarity": result["score"] / max(len(search_terms), 1),
+                "meta": meta,
+                "body": "\n\n".join(sections),
+            })
+
+        print("CIRCULAR KEYWORD RESULTS:", [
+            (doc["circular_id"], doc["similarity"]) for doc in docs
+        ])
+
+        return docs
+
+    # Normal deployment: preserve existing vector retrieval.
+    emb = embed_query(search_text)
+    hits = supabase.rpc(
+        "match_circulars",
+        {"query_embedding": emb, "match_count": CHUNK_CANDIDATES}
+    ).execute().data or []
+
     if not hits:
         return []
 
     best = {}
-    for h in hits:
-        best[h["source_id"]] = max(best.get(h["source_id"], 0.0), h.get("similarity") or 0.0)
-    ranked = sorted(best.items(), key=lambda kv: -kv[1])
+    for hit in hits:
+        best[hit["source_id"]] = max(
+            best.get(hit["source_id"], 0.0),
+            hit.get("similarity") or 0.0
+        )
+
+    ranked = sorted(best.items(), key=lambda item: -item[1])
     print("CIRCULAR SIMILARITY:", ranked[:3])
 
     top_sim = ranked[0][1]
     if top_sim < min_sim:
         return []
-    ranked = [(cid, s) for cid, s in ranked if s >= top_sim - SECOND_CIRCULAR_MARGIN][:MAX_CIRCULARS]
+
+    ranked = [
+        (cid, score)
+        for cid, score in ranked
+        if score >= top_sim - SECOND_CIRCULAR_MARGIN
+    ][:MAX_CIRCULARS]
 
     ids = [cid for cid, _ in ranked]
+
     rows = (
         supabase.table("unified_embeddings")
         .select("source_id, chunk_type, chunk_index, raw_text, metadata")
@@ -69,19 +186,36 @@ def find_circulars(query: str, chat_history: list = None, min_sim: float = MIN_S
 
     docs = []
     for cid, sim in ranked:
-        chunks = sorted([r for r in rows if r["source_id"] == cid], key=lambda r: r["chunk_index"])
+        chunks = sorted(
+            [row for row in rows if row["source_id"] == cid],
+            key=lambda row: row["chunk_index"]
+        )
+
         if not chunks:
             continue
+
         meta = chunks[0].get("metadata") or {}
         sections = []
-        for r in chunks:
-            if str(r["chunk_type"]).startswith("00_"):
-                continue                                    # summary chunk, body is in the sections
-            text = r["raw_text"]
-            body = text.split("\n", 1)[1] if "\n" in text else text   # drop the repeated header line
-            sections.append(f"[{(r.get('metadata') or {}).get('section', 'Section')}]\n{body}")
-        docs.append({"circular_id": cid, "similarity": sim, "meta": meta, "body": "\n\n".join(sections)})
+
+        for row in chunks:
+            if str(row["chunk_type"]).startswith("00_"):
+                continue
+
+            raw_text = row["raw_text"]
+            body = raw_text.split("\n", 1)[1] if "\n" in raw_text else raw_text
+            sections.append(
+                f"[{(row.get('metadata') or {}).get('section', 'Section')}]\n{body}"
+            )
+
+        docs.append({
+            "circular_id": cid,
+            "similarity": sim,
+            "meta": meta,
+            "body": "\n\n".join(sections)
+        })
+
     return docs
+
 
 
 def _build_context(docs: list) -> str:

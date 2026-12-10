@@ -724,15 +724,15 @@ def answer_query(
     # Lite deployment: no local embedding model or vision model.
     # Never attempt vector retrieval when heavy ML dependencies are absent.
     if os.getenv("LITE_MODE", "false").lower() == "true":
-        if intent in ("general", "circular"):
+        if intent == "general":
             return {
-                "query": user_query,
-                "answer": (
-                    "Semantic document and circular search is temporarily "
-                    "unavailable in this demo. You can ask about faculty, "
-                    "subjects, class timetables, labs, and academic dates."
-                ),
-                "chunks_used": [],
+            "query": user_query,
+            "answer": (
+            "Semantic document search is temporarily unavailable in this demo. "
+            "You can ask about faculty, subjects, class timetables, labs, "
+            "and academic dates."
+            ),
+            "chunks_used": [],
             }
 
         if intent == "lab" and parsed.get("lab_query_type") == "detail":
