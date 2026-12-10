@@ -602,6 +602,31 @@ def retrieve_chunks(params: dict) -> list:
             f"Summer Vacations start on {start_date} and end on {end_date}, "
             f"spanning {duration} days."
         )]
+        # SEMESTER-SPECIFIC COMMENCEMENT
+    if query_type == "duration" and "commencement of classes" in event_name.lower():
+        semester = params.get("class")
+        sem_num = re.search(r"\d+", semester or "")
+
+        if sem_num:
+            sem = sem_num.group()
+
+            rows = (
+                supabase.table("academic_calendar")
+                .select("*")
+                .ilike("event_name", f"%Commencement of Classes Sem-{sem}%")
+                .order("event_date", desc=False)
+                .execute()
+                .data
+            )
+
+            if rows:
+                return [make_chunk(
+                    f"Classes for {semester} commence on {rows[0]['event_date']}."
+                )]
+
+            return [make_chunk(
+                f"No commencement date found for {semester}."
+            )]
     # DURATION of a single event
     if query_type == "duration" and event_name:
         clean = re.sub(r"\s*(Starts?|Ends?)$", "", event_name, flags=re.IGNORECASE).strip()
