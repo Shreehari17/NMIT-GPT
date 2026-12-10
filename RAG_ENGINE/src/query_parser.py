@@ -280,7 +280,8 @@ def parse_query(user_query: str, chat_history: list = None) -> dict:
                 parsed["intent"] = "faculty"
                 parsed["direct_field"] = field
                 break
-
+        if parsed.get("intent") == "library":
+            parsed["intent"] = "circular"
         return parsed
 
     except json.JSONDecodeError:
