@@ -280,9 +280,33 @@ def parse_query(user_query: str, chat_history: list = None) -> dict:
                 parsed["intent"] = "faculty"
                 parsed["direct_field"] = field
                 break
+
+        # Deterministically handle semester commencement questions
+        if (
+            re.search(r"\b(when|date|what day)\b", query_lower)
+            and re.search(r"\b(classes|class|college|sem|semester)\b", query_lower)
+            and re.search(r"\b(start|starts|commence|commences|begin|begins|reopen|reopens)\b", query_lower)
+        ):
+            sem_match = re.search(
+                r"\b(1st|2nd|3rd|4th|5th|6th|7th|8th|[1-8])\s*(?:sem|semester)\b",
+                query_lower
+            )
+
+            if sem_match:
+                semester = sem_match.group(1)
+                parsed["intent"] = "calendar"
+                parsed["event_name"] = "Commencement of Classes"
+                parsed["class"] = (
+                    f"{semester} Semester"
+                    if semester.endswith(("st", "nd", "rd", "th"))
+                    else f"{semester}th Semester"
+                )
+                parsed["query_type"] = "date"
+                parsed["event_name_2"] = None
+
         if parsed.get("intent") == "library":
             parsed["intent"] = "circular"
-        return parsed
 
+        return parsed
     except json.JSONDecodeError:
         return {"intent": "general", "class": None, "day": None, "period": None}
