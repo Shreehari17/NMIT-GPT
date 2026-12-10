@@ -1,4 +1,4 @@
-from sympy import re
+import re
 
 from .llm_interface import MODEL
 from .db import get_supabase_client
