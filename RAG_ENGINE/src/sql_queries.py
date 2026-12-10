@@ -262,10 +262,30 @@ def query_calendar(params: dict) -> list:
     query = supabase.table("academic_calendar").select("*")
 
     if params.get("event_name"):
-        query = query.ilike("event_name", f"%{params['event_name']}%")
+        event_name = params["event_name"]
+        semester = params.get("class")
+
+    # Map user wording to the actual calendar event
+        if re.search(r"last working day|last day of classes", event_name, re.IGNORECASE):
+            event_name = "End of Classes"
+            semester = None
+
+    # Semester-specific commencement matching
+        if semester and "commencement of classes" in event_name.lower():
+            sem_num = re.search(r"\d+", semester)
+            if sem_num:
+                query = query.ilike(
+                    "event_name",
+                    f"%{event_name}%Sem-{sem_num.group()}%"
+                )
+            else:
+                query = query.ilike("event_name", f"%{event_name}%")
+        else:
+            query = query.ilike("event_name", f"%{event_name}%")
+
         query = query.order("event_date", desc=False)
         return query.execute().data
-
+    
     if params.get("date"):
         target_date = params["date"]
 
