@@ -1430,7 +1430,7 @@ def get_faculty_direct_field(faculty_name: str, field: str) -> str | None:
     try:
         supabase = get_supabase_client()
         result = supabase.table("faculty_biodata") \
-            .select(field) \
+            .select(f"name, {field}") \
             .ilike("name", f"%{faculty_name}%") \
             .limit(1) \
             .execute()

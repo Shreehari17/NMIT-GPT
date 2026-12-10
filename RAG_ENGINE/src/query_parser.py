@@ -1,3 +1,5 @@
+from sympy import re
+
 from .llm_interface import MODEL
 from .db import get_supabase_client
 import json
@@ -257,6 +259,29 @@ def parse_query(user_query: str, chat_history: list = None) -> dict:
     raw = response.choices[0].message.content.strip()
 
     try:
-        return json.loads(raw)
+        parsed = json.loads(raw)
+
+    # Deterministically detect specific faculty-field requests.
+        query_lower = user_query.lower()
+
+        faculty_fields = {
+        "email": r"\b(email|e-mail|mail|contact)\b",
+        "linkedin": r"\b(linkedin|linked in)\b",
+        "google_scholar": r"\b(google scholar|scholar|publications)\b",
+        "orcid": r"\b(orcid|orchid)\b",
+        "designation": r"\b(designation|role|position)\b",
+        "experience": r"\b(experience|work experience)\b",
+        "joining_date": r"\b(joining date|date of joining|joined when)\b",
+        "department": r"\b(department|dept)\b",
+        }
+
+        for field, pattern in faculty_fields.items():
+            if re.search(pattern, query_lower):
+                parsed["intent"] = "faculty"
+                parsed["direct_field"] = field
+                break
+
+        return parsed
+
     except json.JSONDecodeError:
         return {"intent": "general", "class": None, "day": None, "period": None}
