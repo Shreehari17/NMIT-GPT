@@ -1468,6 +1468,7 @@ RESPONSE_TEMPLATES = {
     "google_scholar": "{name}'s Google Scholar profile: {value}",
     "orcid":          "{name}'s ORCID profile: {value}",
     "linkedin":       "{name}'s LinkedIn profile: {value}",
+    "areas_of_interest": "{name}'s general topics of interest are: {value}.",
 }
 
 def get_faculty_direct_field(faculty_name: str, field: str) -> str | None:

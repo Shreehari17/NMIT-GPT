@@ -60,7 +60,7 @@ OUTPUT SCHEMA:
     "faculty_timetable_query": true | false,    ← "what does Dr. X teach this week"
     "full_day_query": true | false,             ← "what's the schedule for 6A on Monday"
     "subject_schedule_query": true | false,     ← "when is DBMS for 6A?"
-    "direct_field": "email"|"designation"|"department"|"experience"|"joining_date"|"google_scholar"|"orcid"|"linkedin"|null,
+    "direct_field": "email"|"designation"|"department"|"experience"|"joining_date"|"google_scholar"|"orcid"|"linkedin"|null,"areas_of_interest": r"\b(areas? of interest|general topics of interest|research interests?)\b",
     "is_class_teacher_query": false}
 
 INTENT: timetable=schedule/period/timing | subjects=who teaches what/subjects/subject codes/list who teaches subject | faculty=profiles/HOD/count | lab=room/computers/config | calendar=holidays/events/exams | circular=official circulars/notices/rules/policies issued by the college (dress code, hostel rules, discipline, instructions, announcements) | general=other
