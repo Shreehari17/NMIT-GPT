@@ -746,7 +746,7 @@ def answer_query(
                 "chunks_used": [],
             }
 
-        if intent not in ("timetable", "subjects", "faculty", "lab", "calendar"):
+        if intent not in ("timetable", "subjects", "faculty", "lab", "calendar", "circular"):
             return {
                 "query": user_query,
                 "answer": "This query type is not supported in the lightweight demo.",
